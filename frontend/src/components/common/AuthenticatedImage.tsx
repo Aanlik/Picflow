@@ -83,11 +83,8 @@ const isFinalStatus = (status: number) =>
  * produced canvas rendering (via the layouts' own OR on
  * `protectionLevel === 'maximum'`) and nothing else it implies.
  *
- * They are removed rather than implemented, so the interface states what the
- * component actually does. The implementation those props describe already
- * exists in `ProtectedImage` — which is exported and currently rendered
- * nowhere. Wiring that in is a deliberate product decision about what
- * protection level should mean, not a silent side effect of a cleanup.
+ * Image delivery and protection rules are enforced by the serving endpoints
+ * and the gallery viewer, not by props on this renderer.
  *
  * Two props survive because they are real:
  *   useCanvasRendering    draws to a canvas instead of an <img>

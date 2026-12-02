@@ -20,10 +20,11 @@ const { getBcryptRounds } = require('../../utils/passwordValidation');
 const logger = require('../../utils/logger');
 const { sanitizeForLog, sanitizeValidationErrors } = require('../../utils/sanitizeForLog');
 const { errorResponse, safeValidationErrors } = require('../../utils/routeHelpers');
+const { AppError } = require('../../utils/errors');
 const { isUniqueViolation } = require('../../utils/dbErrors');
 const { buildShareLinkVariants, resolveShareLinkUrl } = require('../../services/shareLinkService');
 const { parseBooleanInput } = require('../../utils/parsers');
-const { normaliseEventTimeTriple } = require('../../services/eventService');
+const { normaliseEventTimeTriple } = require('../../services/eventTime');
 const { hasColumnCached } = require('../../utils/schemaCache');
 const { requireEventOwnership, scopeEventsListQuery, withoutForeignEventSecrets } = require('../../middleware/ownership');
 
@@ -773,7 +774,7 @@ module.exports = (router) => {
     // image (#474). When false (default), galleryOgService falls back to
     // the brand logo for og:image / Twitter Card.
     body('og_image_share_enabled').optional().isBoolean(),
-  ], async (req, res) => {
+  ], async (req, res, next) => {
     try {
       const errors = validationResult(req);
       if (!errors.isEmpty()) {
@@ -1310,6 +1311,9 @@ module.exports = (router) => {
 
       res.json({ message: 'Event updated successfully' });
     } catch (error) {
+      if (error instanceof AppError && error.isOperational && error.statusCode < 500) {
+        return next(error);
+      }
       errorResponse(res, error, 500, 'Failed to update event');
     }
   });

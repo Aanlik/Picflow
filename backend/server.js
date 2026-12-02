@@ -858,7 +858,6 @@ app.use('/api/admin', require('./src/routes/adminShortUrls'));
 app.use('/api/admin/local-users', require('./src/routes/adminLocalUsers'));
 app.use('/api/admin/photography-workflow', require('./src/routes/photographyWorkflow'));
 app.use('/api/admin/feature-flags', require('./src/routes/adminFeatureFlags'));
-app.use('/api/admin/backup', require('./src/routes/adminBackup'));
 app.use('/api/admin/database-backup', require('./src/routes/adminDatabaseBackup'));
 app.use('/api/admin/feedback', require('./src/routes/adminPhotographyFeedback'));
 app.use('/api/admin', require('./src/routes/adminGuests'));

@@ -17,7 +17,7 @@ const logger = require('./logger');
  *
  * @example
  * router.get('/events', handleAsync(async (req, res) => {
- *   const events = await eventService.getAll();
+ *   const events = await db('events').select('id', 'event_name');
  *   res.json(events);
  * }));
  */
@@ -117,7 +117,7 @@ const errorResponse = (res, error, statusCode = 500, publicMessage) => {
  * router.post('/events', [
  *   body('name').notEmpty()
  * ], withValidation(async (req, res) => {
- *   const event = await eventService.create(req.body);
+ *   const event = await createEvent(req.body);
  *   successResponse(res, { event }, 201);
  * }));
  */

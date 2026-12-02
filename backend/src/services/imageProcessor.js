@@ -1778,7 +1778,7 @@ async function resizeToBox(inputBuffer, box, options = {}) {
 
     // Re-encode in the SOURCE format. The download routes keep the original
     // filename and mime type, so emitting JPEG for a .gif would ship
-    // mislabelled bytes. GIF is an accepted upload format (multerConfig.photos).
+    // mislabelled bytes. GIF is an accepted upload format.
     //
     // HEIC/HEIF is the exception: sharp builds generally cannot ENCODE it, and
     // the browser can't display the original anyway (see originalNeedsPreview

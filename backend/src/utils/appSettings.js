@@ -1,15 +1,7 @@
 /**
  * Small helper to read app_settings rows.
  *
- * The picpeak codebase has TWO settings services:
- *   - `src/services/settingsService.js` queries a `settings` table that
- *     doesn't actually exist on most deployments (legacy SQLite-era
- *     name). Calling getSetting() from there raises
- *     "relation \"settings\" does not exist" on Postgres.
- *   - The canonical store is `app_settings`, accessed inline by every
- *     other service (shareLinkService, customerAccountsService,
- *     authSecurity, dateFormatter, …).
- *
+ * The canonical store is `app_settings`, not the legacy `settings` table.
  */
 
 const { db } = require('../database/db');

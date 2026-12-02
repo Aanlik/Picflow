@@ -380,6 +380,3 @@ export interface AdminPermissions {
   } | null;
   permissions: string[];
 }
-
-// Export protection types
-export * from './protection';
