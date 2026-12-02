@@ -31,6 +31,8 @@ export interface DownloadTask {
   historyPending?: boolean;
   cacheCleared?: boolean;
   archived?: boolean;
+  /** Multi-file batches wait for a separate save action for each file. */
+  manualSave?: boolean;
   leaseOwner?: string;
   leaseUntil?: number;
 }

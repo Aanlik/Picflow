@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
+import React, { createContext, useContext, useState, useEffect, useCallback, useRef } from 'react';
 import type { ReactNode } from 'react';
 import { api } from '../config/api';
 import { useAdminAuth } from './AdminAuthContext';
@@ -16,6 +16,7 @@ interface PermissionsContextType {
 }
 
 const PermissionsContext = createContext<PermissionsContextType | undefined>(undefined);
+const EMPTY_PERMISSIONS: string[] = [];
 
 export const usePermissions = () => {
   const context = useContext(PermissionsContext);
@@ -30,36 +31,48 @@ interface PermissionsProviderProps {
 }
 
 export const PermissionsProvider: React.FC<PermissionsProviderProps> = ({ children }) => {
-  const { isAuthenticated } = useAdminAuth();
-  const [permissions, setPermissions] = useState<string[]>([]);
-  const [role, setRole] = useState<{ name: string; displayName: string } | null>(null);
-  const [isLoading, setIsLoading] = useState(true);
+  const { isAuthenticated, isLoading: authLoading, user } = useAdminAuth();
+  const accountId = user?.id ?? null;
+  const [resolved, setResolved] = useState<{
+    accountId: typeof accountId;
+    permissions: string[];
+    role: PermissionsContextType['role'];
+  } | null>(null);
+  const [fetching, setFetching] = useState(false);
+  const request = useRef(0);
+  const advanceRequest = useCallback(() => ++request.current, []);
+  const current = isAuthenticated && resolved?.accountId === accountId ? resolved : null;
+  const permissions = current?.permissions ?? EMPTY_PERMISSIONS;
+  const role = current?.role ?? null;
+  const isLoading = authLoading || (isAuthenticated && (fetching || !current));
 
   const fetchPermissions = useCallback(async () => {
-    if (!isAuthenticated) {
-      setPermissions([]);
-      setRole(null);
-      setIsLoading(false);
+    const requestId = advanceRequest();
+    if (authLoading || !isAuthenticated) {
+      setResolved(null);
+      setFetching(false);
       return;
     }
 
+    setFetching(true);
     try {
-      setIsLoading(true);
       const response = await api.get<AdminPermissions>('/admin/users/me/permissions');
-      setPermissions(response.data.permissions || []);
-      setRole(response.data.role || null);
+      if (request.current === requestId) {
+        setResolved({ accountId, permissions: response.data.permissions || EMPTY_PERMISSIONS, role: response.data.role || null });
+      }
     } catch {
-      // Clear permissions on auth failure
-      setPermissions([]);
-      setRole(null);
+      if (request.current === requestId) {
+        setResolved({ accountId, permissions: EMPTY_PERMISSIONS, role: null });
+      }
     } finally {
-      setIsLoading(false);
+      if (request.current === requestId) setFetching(false);
     }
-  }, [isAuthenticated]);
+  }, [accountId, advanceRequest, authLoading, isAuthenticated]);
 
   useEffect(() => {
-    fetchPermissions();
-  }, [fetchPermissions]);
+    void fetchPermissions();
+    return () => { advanceRequest(); };
+  }, [advanceRequest, fetchPermissions]);
 
   const hasPermission = useCallback(
     (permission: string): boolean => {

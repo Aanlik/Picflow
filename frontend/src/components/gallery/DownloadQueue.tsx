@@ -92,6 +92,7 @@ export function DownloadQueue({ slug: providedSlug, historyEnabled = true }: { s
   historyPageRef.current = historyPage;
   const [historyError, setHistoryError] = useState(false);
   const [saving, setSaving] = useState<string | null>(null);
+  const [preparedSave, setPreparedSave] = useState<{ id: string; blob: Blob; filename: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const panel = useRef<HTMLDivElement>(null);
   const currentScope = useRef({ slug, identity });
@@ -128,6 +129,7 @@ export function DownloadQueue({ slug: providedSlug, historyEnabled = true }: { s
     if (!slug) return;
     setHistory([]);
     setHistoryPage(1);
+    setPreparedSave(null);
     void customerDownloads.activate(slug, identity);
     return () => customerDownloads.deactivate();
   }, [slug, identity]);
@@ -226,13 +228,29 @@ export function DownloadQueue({ slug: providedSlug, historyEnabled = true }: { s
     setSaving(task.id);
     let prepared = false;
     try {
-      const file = await customerDownloads.file(task.id);
+      const pending = !automatic && preparedSave && preparedSave.id === task.id ? preparedSave : null;
+      let file: NonNullable<typeof preparedSave>;
+      if (pending) {
+        file = pending;
+      } else {
+        const { blob, task: ready } = await customerDownloads.file(task.id);
+        file = { id: ready.id, blob, filename: ready.filename };
+      }
+      if (currentScope.current.slug !== task.slug || currentScope.current.identity !== task.identity) return;
       prepared = true;
+      // The metadata request and IndexedDB read can outlast the click's
+      // transient activation. Keep one prepared file for a fresh click rather
+      // than issuing another automatic download that Chrome can block.
+      if (!automatic && task.manualSave && !pending && navigator.userActivation?.isActive !== true) {
+        setPreparedSave(file);
+        return;
+      }
       if (
-        await galleryService.saveDownloadedBlob(file.blob, file.task.filename, { automatic })
+        await galleryService.saveDownloadedBlob(file.blob, file.filename, { automatic })
       ) {
+        if (!automatic) setPreparedSave(null);
         await customerDownloads.handedOff(task.id);
-        if (automatic) toast.info(t("downloadManager.autoSaved", { filename: file.task.filename }));
+        if (automatic) toast.info(t("downloadManager.autoSaved", { filename: file.filename }));
       }
     } catch (error) {
       if (!automatic || !prepared) await customerDownloads.saveError(task.id, error);
@@ -251,7 +269,7 @@ export function DownloadQueue({ slug: providedSlug, historyEnabled = true }: { s
     } finally {
       setSaving(null);
     }
-  }, [t]);
+  }, [preparedSave, t]);
   // Auto-save only tasks actively queued/continued in this mounted client.
   // Received history hydrated on reload must not download itself again.
   useEffect(() => {
@@ -261,7 +279,7 @@ export function DownloadQueue({ slug: providedSlug, historyEnabled = true }: { s
         autoAttempted.current.delete(task.id);
     }
     if (saving) return;
-    const ready = local.find(task => task.state === "received" &&
+    const ready = local.find(task => task.state === "received" && !task.manualSave &&
       snapshot.readyToSave?.includes(task.id) && !autoAttempted.current.has(task.id) &&
       !customerDownloads.runningHere(task.id));
     if (!ready) return;
@@ -471,7 +489,8 @@ export function DownloadQueue({ slug: providedSlug, historyEnabled = true }: { s
                               {task.filename}
                             </p>
                             <span className="shrink-0 text-xs text-neutral-500">
-                              {t(`downloadManager.states.${task.state}`)}
+                              {t(task.state === "received" && task.manualSave
+                                ? "downloadManager.pendingSave" : `downloadManager.states.${task.state}`)}
                             </span>
                           </div>
                           <p className="gallery-numeric mt-1 text-xs text-neutral-500">
@@ -559,7 +578,9 @@ export function DownloadQueue({ slug: providedSlug, historyEnabled = true }: { s
                                 {t(
                                   saving === task.id
                                     ? "downloadManager.saving"
-                                    : "downloadManager.save",
+                                    : preparedSave?.id === task.id
+                                      ? "downloadManager.confirmSave"
+                                      : "downloadManager.save",
                                 )}
                               </Action>
                             )}
@@ -661,7 +682,7 @@ export function DownloadQueue({ slug: providedSlug, historyEnabled = true }: { s
                                   disabled={saving === task.id}
                                   onClick={() => void save(task)}
                                 >
-                                  {t("downloadManager.saveAgain")}
+                                  {t(preparedSave?.id === task.id ? "downloadManager.confirmSave" : "downloadManager.saveAgain")}
                                 </Action>
                               )}
                             {task.state !== "cancelled" && (

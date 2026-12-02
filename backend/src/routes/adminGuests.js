@@ -228,9 +228,12 @@ router.post(
       const identifier = crypto.randomUUID();
       const inviteToken = crypto.randomBytes(24).toString('hex');
 
-      let guestId;
-      let inviteId;
-      await db.transaction(async (trx) => {
+      const created = await db.transaction(async (trx) => {
+        const eventQuery = trx('events').where({ id: eventId }).select('slug');
+        if (trx.client.config.client === 'pg') eventQuery.forKeyShare();
+        const event = await eventQuery.first();
+        if (!event) return null;
+
         const [guestRow] = await trx('gallery_guests')
           .insert({
             event_id: eventId,
@@ -238,18 +241,18 @@ router.post(
             identifier,
           })
           .returning(['id']);
-        guestId = guestRow.id;
-
         const [inviteRow] = await trx('guest_invites')
           .insert({
             event_id: eventId,
-            guest_id: guestId,
+            guest_id: guestRow.id,
             token: inviteToken,
             created_by_admin_id: req.admin.id,
           })
           .returning(['id']);
-        inviteId = inviteRow.id;
+        return { guestId: guestRow.id, inviteId: inviteRow.id, slug: event.slug };
       });
+      if (!created) return res.status(404).json({ error: 'Event not found' });
+      const { guestId, inviteId, slug } = created;
 
       await logActivity(
         'guest_invite_created',
@@ -258,13 +261,12 @@ router.post(
         { type: 'admin', id: req.admin.id, name: req.admin.username }
       );
 
-      const event = await db('events').where({ id: eventId }).first();
       const baseUrl = await getAbsoluteFrontendUrl(req);
       res.json({
         invite: {
           id: inviteId,
           token: inviteToken,
-          url: `${baseUrl}/gallery/${event.slug}?invite=${inviteToken}`,
+          url: `${baseUrl}/gallery/${slug}?invite=${inviteToken}`,
           status: 'pending',
           guest: { id: guestId, name },
         },

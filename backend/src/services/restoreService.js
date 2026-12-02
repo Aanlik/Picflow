@@ -6,9 +6,9 @@ const path = require('path');
 const crypto = require('crypto');
 const zlib = require('zlib');
 const { pipeline } = require('stream/promises');
-const { Transform } = require('stream');
+const { Readable, Transform } = require('stream');
 const { createReadStream, createWriteStream, constants: fsConstants } = require('fs');
-const { spawnAsync, spawnToFile, spawnFromFile } = require('../utils/safeExec');
+const { spawnAsync, spawnToFile, spawnFromFile, spawnFromStream } = require('../utils/safeExec');
 const { db } = require('../database/db');
 const knexConfig = require('../../knexfile');
 const logger = require('../utils/logger');
@@ -99,6 +99,30 @@ function assertSafeSqlitePath(p) {
   if (typeof p !== 'string' || !SAFE_SQLITE_PATH_RE.test(p)) {
     throw new Error(`Refusing to run sqlite3 against an unsafe path: ${p}`);
   }
+}
+
+// pg_dump 17+ emits this default even when dumping a PostgreSQL 16 server.
+// Match only the standard plain-dump header and setting sequence; a literal
+// line in COPY data, a function body or user SQL must be replayed verbatim.
+const PG_DUMP_TRANSACTION_TIMEOUT = /^(--\r?\n-- PostgreSQL database dump\r?\n--\r?\n(?:\r?\n|\\restrict [A-Za-z0-9]+\r?\n|-- Dumped (?:from database|by pg_dump) version [^\r\n]+\r?\n)*SET statement_timeout = 0;\r?\nSET lock_timeout = 0;\r?\nSET idle_in_transaction_session_timeout = 0;\r?\n)(SET transaction_timeout = 0;\r?\n)(?=SET client_encoding = )/;
+
+async function readPostgresDumpTimeoutRange(sqlFile) {
+  const file = await fs.open(sqlFile, 'r');
+  try {
+    const buffer = Buffer.alloc(4096);
+    const { bytesRead } = await file.read(buffer, 0, buffer.length, 0);
+    const match = PG_DUMP_TRANSACTION_TIMEOUT.exec(buffer.subarray(0, bytesRead).toString('latin1'));
+    return match ? { start: match[1].length, end: match[0].length } : null;
+  } finally {
+    await file.close();
+  }
+}
+
+function postgresDumpWithoutTimeout(sqlFile, range) {
+  return Readable.from((async function* () {
+    yield* createReadStream(sqlFile, { end: range.start - 1 });
+    yield* createReadStream(sqlFile, { start: range.end });
+  })(), { objectMode: false });
 }
 
 // The manifest records the SHA-256 of the database dump file it points at
@@ -2213,6 +2237,14 @@ END $$;`
     const env = { ...process.env, PGPASSWORD: password };
     const args = ['-X', '-v', 'ON_ERROR_STOP=1', '-h', host, '-p', String(port), '-U', user];
     const maintenance = [...args, '-d', process.env.DB_CHECK_DB || 'postgres'];
+    const range = await readPostgresDumpTimeoutRange(sqlFile);
+    let omitTimeout = false;
+    if (range) {
+      const { stdout } = await spawnAsync('psql', [...maintenance, '-Atc', 'SHOW server_version_num'], { env });
+      const version = Number(stdout.trim());
+      if (!Number.isInteger(version) || version <= 0) throw new Error('Unable to determine PostgreSQL server version before restore');
+      omitTimeout = version < 170000;
+    }
     const databaseIdentifier = '"' + database.replace(/"/g, '""') + '"';
     const databaseLiteral = '\'' + database.replace(/'/g, '\'\'') + '\'';
     await db.destroy();
@@ -2225,7 +2257,12 @@ END $$;`
       await spawnAsync('psql', [...maintenance, '-c', `DROP DATABASE IF EXISTS ${databaseIdentifier}`], { env });
     }
     await spawnAsync('psql', [...maintenance, '-c', `CREATE DATABASE ${databaseIdentifier}`], { env });
-    await spawnFromFile('psql', [...args, '-d', database], sqlFile, { env });
+    const restoreArgs = [...args, '-d', database];
+    if (omitTimeout) {
+      await spawnFromStream('psql', restoreArgs, postgresDumpWithoutTimeout(sqlFile, range), { env });
+    } else {
+      await spawnFromFile('psql', restoreArgs, sqlFile, { env });
+    }
   }
 
   async cleanInterruptedRestoreStages() {

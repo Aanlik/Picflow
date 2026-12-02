@@ -212,6 +212,7 @@ export class DownloadEngine {
     items: DownloadQueueItem[],
     identity: string,
     guestId?: number,
+    manualSave = items.length > 1,
   ) {
     this.emit({ open: true, requestSequence: (this.value.requestSequence || 0) + 1 });
     for (const item of items) {
@@ -237,6 +238,7 @@ export class DownloadEngine {
         resolution: item.resolution,
         identity,
         guestId,
+        ...(manualSave ? { manualSave: true } : {}),
         deviceId: this.deviceId,
         total: 0,
         received: 0,
@@ -442,7 +444,7 @@ export class DownloadEngine {
       }
       this.emit({
         progress: { ...this.value.progress, [task.id]: 0 },
-        ...(task.state === "received" && claimed ? {
+        ...(task.state === "received" && claimed && !task.manualSave ? {
           readyToSave: [...new Set([...(this.value.readyToSave || []), task.id])],
         } : {}),
       });
@@ -542,6 +544,7 @@ export class DownloadEngine {
       ],
       task.identity,
       task.guestId,
+      task.manualSave,
     );
   }
   async discard(id: string) {

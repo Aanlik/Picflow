@@ -128,9 +128,11 @@ function spawnToFile(cmd, args, outputPath, options = {}) {
  * the file stream into `child.stdin` via the streams API instead.
  */
 function spawnFromFile(cmd, args, inputPath, options = {}) {
-  const fs = require('fs');
+  return spawnFromStream(cmd, args, require('fs').createReadStream(inputPath), options);
+}
+
+function spawnFromStream(cmd, args, inStream, options = {}) {
   return new Promise((resolve, reject) => {
-    const inStream = fs.createReadStream(inputPath);
     let settled = false;
     const settleReject = (err) => {
       if (settled) return;
@@ -178,4 +180,4 @@ function spawnFromFile(cmd, args, inputPath, options = {}) {
   });
 }
 
-module.exports = { spawnAsync, spawnToFile, spawnFromFile };
+module.exports = { spawnAsync, spawnToFile, spawnFromFile, spawnFromStream };
