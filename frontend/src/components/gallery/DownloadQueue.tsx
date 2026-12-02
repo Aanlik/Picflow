@@ -92,7 +92,7 @@ export function DownloadQueue({ slug: providedSlug, historyEnabled = true }: { s
   historyPageRef.current = historyPage;
   const [historyError, setHistoryError] = useState(false);
   const [saving, setSaving] = useState<string | null>(null);
-  const [preparedSave, setPreparedSave] = useState<{ id: string; blob: Blob; filename: string } | null>(null);
+  const [preparedSave, setPreparedSave] = useState<{ id: string; blob: Blob; filename: string; etag?: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const panel = useRef<HTMLDivElement>(null);
   const currentScope = useRef({ slug, identity });
@@ -231,28 +231,33 @@ export function DownloadQueue({ slug: providedSlug, historyEnabled = true }: { s
       const pending = !automatic && preparedSave && preparedSave.id === task.id ? preparedSave : null;
       let file: NonNullable<typeof preparedSave>;
       if (pending) {
+        // The prepared bytes can outlive the photo version or download permission.
+        await customerDownloads.validateForSave(task.id, pending.etag);
         file = pending;
       } else {
         const { blob, task: ready } = await customerDownloads.file(task.id);
-        file = { id: ready.id, blob, filename: ready.filename };
+        file = { id: ready.id, blob, filename: ready.filename, etag: ready.etag };
       }
       if (currentScope.current.slug !== task.slug || currentScope.current.identity !== task.identity) return;
       prepared = true;
       // The metadata request and IndexedDB read can outlast the click's
       // transient activation. Keep one prepared file for a fresh click rather
       // than issuing another automatic download that Chrome can block.
-      if (!automatic && task.manualSave && !pending && navigator.userActivation?.isActive !== true) {
+      const activation = navigator.userActivation?.isActive;
+      if (!automatic && task.manualSave && (activation === false || (!pending && activation !== true))) {
         setPreparedSave(file);
+        if (pending) toast.info(t("downloadManager.confirmSaveExpired"));
         return;
       }
       if (
         await galleryService.saveDownloadedBlob(file.blob, file.filename, { automatic })
       ) {
-        if (!automatic) setPreparedSave(null);
+        if (!automatic) setPreparedSave(current => current?.id === task.id ? null : current);
         await customerDownloads.handedOff(task.id);
         if (automatic) toast.info(t("downloadManager.autoSaved", { filename: file.filename }));
       }
     } catch (error) {
+      if (!automatic) setPreparedSave(current => current?.id === task.id ? null : current);
       if (!automatic || !prepared) await customerDownloads.saveError(task.id, error);
       const message = (error as Error)?.message;
       toast.error(

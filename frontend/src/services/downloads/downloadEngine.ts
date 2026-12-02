@@ -485,23 +485,33 @@ export class DownloadEngine {
       this.update({ ...task });
     }
   }
-  async file(id: string) {
+  private taskForSave(id: string) {
     const task = this.value.tasks.find((t) => t.id === id);
-    if (
-      !task ||
-      !this.transport.isCurrent(task) ||
-      !["received", "handed_off"].includes(task.state)
-    )
+    if (!task || !["received", "handed_off"].includes(task.state)) {
       throw new Error("DOWNLOAD_ACCESS_CHANGED");
-    await this.transport
-      .metadata(task, new AbortController().signal)
-      .then((meta) => {
-        if (meta.etag !== task.etag)
-          throw new Error("DOWNLOAD_VERSION_CHANGED");
-      });
-    const blob = await this.repo.blob(task);
+    }
     if (!this.transport.isCurrent(task)) throw new Error("IDENTITY_CHANGED");
-    return { task, blob };
+    if (task.cacheCleared) throw new Error("LOCAL_BLOCKS_MISSING");
+    return task;
+  }
+  async validateForSave(id: string, expectedEtag?: string) {
+    const task = this.taskForSave(id);
+    const etag = expectedEtag ?? task.etag;
+    if (task.etag !== etag) throw new Error("DOWNLOAD_VERSION_CHANGED");
+    const meta = await this.transport.metadata(task, new AbortController().signal);
+    const current = this.taskForSave(id);
+    if (meta.etag !== etag || current.etag !== etag) {
+      throw new Error("DOWNLOAD_VERSION_CHANGED");
+    }
+    return current;
+  }
+  async file(id: string) {
+    const task = await this.validateForSave(id);
+    const etag = task.etag;
+    const blob = await this.repo.blob(task);
+    const current = this.taskForSave(id);
+    if (current.etag !== etag) throw new Error("DOWNLOAD_VERSION_CHANGED");
+    return { task: current, blob };
   }
   async saveError(id: string, error: unknown) {
     const task = this.value.tasks.find((item) => item.id === id);

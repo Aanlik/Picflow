@@ -4289,6 +4289,7 @@
     "restart": "重新下载",
     "save": "保存文件",
     "confirmSave": "确认保存",
+    "confirmSaveExpired": "验证超时，请再次点击「确认保存」。",
     "pendingSave": "待保存",
     "saving": "正在打开保存…",
     "cancel": "取消任务",

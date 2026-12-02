@@ -4289,6 +4289,7 @@
     "restart": "Download again",
     "save": "Save file",
     "confirmSave": "Confirm save",
+    "confirmSaveExpired": "Verification took too long. Click “Confirm save” again.",
     "pendingSave": "Ready to save",
     "saving": "Opening save…",
     "cancel": "Cancel task",
