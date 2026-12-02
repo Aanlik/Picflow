@@ -17,7 +17,7 @@ from watchfiles import awatch
 from .client import Picflow
 from .config import Config, ProjectConfig
 from .filenames import normalize_filename
-from .engine import Engine, STAGES
+from .engine import Engine, MaintenanceError, STAGES
 from .models import Delivery, Error, Photo, Project, SyncRun, Withdrawal, database
 from . import checkpoints
 from .state_backup import atomic_json
@@ -179,8 +179,8 @@ def create_app(config=None, client=None, start_workers=True):
                 for event_id in ({p.event_id for p in cfg.projects} | set(cfg.project_delivery_mounts))
                 if cfg.delivery_root_for(event_id).is_dir()
             ))
-            if not roots and cfg.delivery_root.is_dir():
-                roots = [cfg.delivery_root]
+            if cfg.delivery_root.is_dir() and cfg.delivery_root not in roots:
+                roots.append(cfg.delivery_root)
             if roots:
                 async for _ in awatch(*roots, debounce=500):
                     engine.wake.set()
@@ -450,11 +450,17 @@ def create_app(config=None, client=None, start_workers=True):
     @app.post("/api/projects/{event_id}/stage", dependencies=[Depends(protect_request)])
     async def update_project_stage(request: Request, event_id: int):
         payload = await request.json()
+        if not isinstance(payload, dict):
+            raise HTTPException(400, "阶段请求必须是对象")
         try:
             async with request.app.state.engine.lock:
                 request.app.state.engine.set_stage(event_id, payload.get("stage", ""))
+        except MaintenanceError as exc:
+            raise HTTPException(503, str(exc)) from exc
+        except LookupError as exc:
+            raise HTTPException(404, str(exc)) from exc
         except ValueError as exc:
-            raise HTTPException(400, str(exc))
+            raise HTTPException(400, str(exc)) from exc
         return {"success": True, "stage": payload["stage"]}
 
     @app.post("/api/projects/{event_id}/restore", dependencies=[Depends(protect_request)])
@@ -464,8 +470,10 @@ def create_app(config=None, client=None, start_workers=True):
         try:
             async with request.app.state.engine.lock:
                 stage = request.app.state.engine.restore_stage(event_id)
-        except ValueError as exc:
-            raise HTTPException(404, str(exc))
+        except MaintenanceError as exc:
+            raise HTTPException(503, str(exc)) from exc
+        except LookupError as exc:
+            raise HTTPException(404, str(exc)) from exc
         return {"success": True, "stage": stage}
 
     @app.post("/api/projects/{event_id}/photos/{photo_id}/version-folder", dependencies=[Depends(protect_request)])
@@ -504,8 +512,10 @@ def create_app(config=None, client=None, start_workers=True):
                 result = request.app.state.engine.queue_withdraw(event_id, photo_id, payload["delete_delivered"], payload.get("operation_id"))
             from fastapi.responses import JSONResponse
             return JSONResponse(result, status_code=202)
+        except MaintenanceError as exc:
+            raise HTTPException(503, str(exc)) from exc
         except ValueError as exc:
-            raise HTTPException(409, str(exc))
+            raise HTTPException(409, str(exc)) from exc
         except Exception as exc:
             raise HTTPException(503, f"撤回未完成：{type(exc).__name__}")
 
@@ -893,6 +903,7 @@ def create_app(config=None, client=None, start_workers=True):
             return setup_error(f"绑定失败：请确认 Picflow API 连接、目录权限和项目编号（{type(exc).__name__}）")
         return RedirectResponse("/", status_code=303)
 
+    @app.post("/api/projects/{event_id}/raw-sources", dependencies=[Depends(protect_request)])
     @app.post("/projects/{event_id}/raw-sources", dependencies=[Depends(protect_request)])
     async def update_raw_sources(request: Request, event_id: int):
         cfg = request.app.state.config
@@ -962,6 +973,8 @@ def create_app(config=None, client=None, start_workers=True):
                     engine.retry(event_id)
                 elif action not in {"sync", "rescan"}:
                     raise ValueError("操作不存在")
+            except LookupError as exc:
+                raise HTTPException(404, str(exc)) from exc
             except ValueError as exc:
                 raise HTTPException(400, str(exc))
         if action in {"sync", "rescan", "retry", "restore"}:

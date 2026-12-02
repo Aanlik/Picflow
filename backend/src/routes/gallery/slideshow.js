@@ -182,19 +182,18 @@ async function slideshowQrDataUrl(event, req) {
     }
 
     const cached = slideshowQrCache.get(event.id);
-    if (cached && cached.url === shareUrl) return cached.dataUrl;
+    if (cached && cached.url === shareUrl) return await (cached.pending || cached.dataUrl);
     // URL differs from the cached one: NEVER serve the mismatched artifact —
     // a slideshow-token holder could otherwise poison the projector's QR
     // with an attacker origin for a whole throttle window (codex review of
     // #848, final round). Inside the window the overlay is briefly
     // suppressed instead; regeneration stays bounded per event.
     if (cached && Date.now() - cached.at < SLIDESHOW_QR_REGEN_MS) {
-      return cached.pending ? cached.dataUrl : null;
+      return null;
     }
     // Single-flight: concurrent polls on a cold cache must not each
     // schedule their own 512px encode — reserve the entry with a shared
     // promise before awaiting.
-    if (cached && cached.pending && cached.url === shareUrl) return cached.pending;
     const QRCode = require('qrcode');
     const entry = { url: shareUrl, dataUrl: null, at: Date.now(), pending: null };
     entry.pending = QRCode.toDataURL(shareUrl, { width: 512, margin: 4 }).then((dataUrl) => {
@@ -202,7 +201,7 @@ async function slideshowQrDataUrl(event, req) {
       entry.pending = null;
       return dataUrl;
     }).catch((e) => {
-      slideshowQrCache.delete(event.id);
+      if (slideshowQrCache.get(event.id) === entry) slideshowQrCache.delete(event.id);
       throw e;
     });
     if (!slideshowQrCache.has(event.id) && slideshowQrCache.size >= SLIDESHOW_QR_CACHE_MAX) {

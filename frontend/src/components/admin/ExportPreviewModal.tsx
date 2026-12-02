@@ -61,7 +61,7 @@ export const ExportPreviewModal: React.FC<ExportPreviewModalProps> = ({
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
-    window.URL.revokeObjectURL(url);
+    window.setTimeout(() => window.URL.revokeObjectURL(url), 30_000);
   };
 
   const titleKey = format === 'csv' ? 'export.preview.titleCsv' : 'export.preview.titleTxt';

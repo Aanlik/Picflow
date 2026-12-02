@@ -85,14 +85,13 @@ async function queueChangedPhoto(sourceId, filePath) {
     event_id: Number(source.event_id),
     external_source_id: Number(source.id),
     external_relpath: relativePath,
+    source_origin: 'external',
   }).first();
   if (!photo) return;
   const stat = await fs.stat(filePath);
-  await db('photos').where({ id: photo.id, event_id: source.event_id }).update({
-    size_bytes: stat.size,
-    updated_at: new Date(),
-  });
-  await require('./cloudGalleryAssetService').queuePhotoIfEnabled(source.event_id, photo.id);
+  const changed = await db('photos').where({ id: photo.id, event_id: source.event_id, source_origin: 'external' })
+    .update({ size_bytes: stat.size });
+  if (changed) await require('./cloudGalleryAssetService').queuePhotoIfEnabled(source.event_id, photo.id);
 }
 
 function scheduleImport(sourceId) {

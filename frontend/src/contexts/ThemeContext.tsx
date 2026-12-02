@@ -311,6 +311,8 @@ export const ThemeProvider: React.FC<ThemeProviderProps> = ({
         document.head.appendChild(styleElement);
       }
       styleElement.textContent = themeConfig.customCss;
+    } else {
+      document.getElementById('custom-theme-styles')?.remove();
     }
   }, [forcedMode]);
 

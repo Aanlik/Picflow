@@ -2,6 +2,8 @@ const { db } = require('../database/db');
 const { formatBoolean } = require('../utils/dbCompat');
 const { adminAuth } = require('./auth');
 
+const { timingSafeEqualStr } = require('../utils/timingSafe');
+
 const HEADER = 'x-picpeak-integrated-bridge';
 
 function isLoopback(address) {
@@ -22,7 +24,8 @@ async function integratedBridgeAuth(req, res, next) {
   const permittedRoute = isPermittedBridgeRoute(req.method, req.path);
   const remoteAddress = req.socket?.remoteAddress || req.connection?.remoteAddress;
 
-  if (enabled && permittedRoute && req.headers?.[HEADER] === '1' && isLoopback(remoteAddress)) {
+  const secret = process.env.PICPEAK_BRIDGE_SECRET;
+  if (enabled && permittedRoute && secret && isLoopback(remoteAddress) && timingSafeEqualStr(req.headers?.[HEADER], secret)) {
     try {
       const admin = await db('admin_users')
         .join('roles', 'roles.id', 'admin_users.role_id')

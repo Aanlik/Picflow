@@ -1,3 +1,4 @@
+const { RestoreRecoveryJournal, recoveryDataDirectory, syncDirectory, syncFile } = require('./restoreRecoveryJournal');
 const { replayRestoreAudit, replayBackupHistory } = require('./restoreAuditHistory');
 const workflowBackup = require('./workflowBackup');
 const fs = require('fs').promises;
@@ -166,6 +167,17 @@ async function getRestoreMaxFileBytes() {
 // whole into memory by loadManifest(), so bound it separately and tightly.
 const MAX_MANIFEST_BYTES = 16 * 1024 * 1024;
 
+async function hasGzipHeader(filename) {
+  const handle = await fs.open(filename, 'r');
+  try {
+    const header = Buffer.alloc(2);
+    const { bytesRead } = await handle.read(header, 0, header.length, 0);
+    return bytesRead === 2 && header[0] === 0x1f && header[1] === 0x8b;
+  } finally {
+    await handle.close();
+  }
+}
+
 // Pipe `source` into `targetPath`, failing the moment more than `maxBytes`
 // arrive. pipeline() destroys the source on error; the partial output is
 // removed so nothing oversized is left behind.
@@ -322,6 +334,108 @@ class RestoreService {
     this.preservedMetaSnapshot = [];
     this.dbType = knexConfig.client === 'pg' ? 'postgresql' : 'sqlite';
     this.tempDir = path.join(os.tmpdir(), 'picpeak-restore');
+    this.createdRestoreFiles = new Map();
+    this.createdRestoreDirs = new Map();
+    this.overwrittenRestoreFiles = new Set();
+    this.recoveryStages = [];
+    this.recoveryJournal = new RestoreRecoveryJournal(recoveryDataDirectory(knexConfig));
+    this.recoveryState = null;
+  }
+
+  databaseRecoveryTarget() {
+    const { filename, host, port, database } = knexConfig.connection;
+    return this.dbType === 'sqlite'
+      ? { type: this.dbType, filename: path.resolve(filename) }
+      : { type: this.dbType, host, port: Number(port), database };
+  }
+
+  async saveRecoveryState(update) {
+    const state = { ...this.recoveryState, ...update };
+    await this.recoveryJournal.write(state);
+    this.recoveryState = state;
+  }
+
+  async recordRestoreMutation(type, target, stats) {
+    if (type === 'database' && this.restoreDatabaseTouched) return;
+    if (type === 'overwrite' && this.overwrittenRestoreFiles.has(target)) return;
+    if (this.recoveryState) {
+      const entry = { type, target, dev: stats?.dev, ino: stats?.ino };
+      await this.recoveryJournal.append(this.recoveryState, entry);
+    }
+    if (type === 'database') this.restoreDatabaseTouched = true;
+    else this.restoreFilesTouched = true;
+    if (type === 'overwrite') this.overwrittenRestoreFiles.add(target);
+  }
+
+  async createRestoreStage(parent) {
+    if (!this.recoveryState) return fs.mkdtemp(path.join(parent, '.picflow-restore-'));
+    const stage = path.join(parent, `.picflow-restore-${this.recoveryState.id}-${crypto.randomUUID()}`);
+    await this.recordRestoreMutation('stage', stage);
+    await fs.mkdir(stage, { mode: 0o700 });
+    return stage;
+  }
+
+  async hasUnfinishedRestore() {
+    return (await this.recoveryJournal.read())?.phase === 'active';
+  }
+
+  async recoverInterruptedRestore() {
+    const state = await this.recoveryJournal.read();
+    if (!state) return false;
+    if (JSON.stringify(state.databaseTarget) !== JSON.stringify(this.databaseRecoveryTarget())) {
+      throw new Error('Database target changed since the interrupted restore; leaving the safety backup untouched');
+    }
+    this.recoveryState = state;
+    this.restoreLog = [];
+    this.preRestoreBackupPath = state.backupPath;
+    this.rollbackStorageRoot = state.storageRoot;
+    if (state.phase === 'active') {
+      const entries = await this.recoveryJournal.entries(state);
+      this.restoreDatabaseTouched = entries.some(entry => entry.type === 'database');
+      this.restoreFilesTouched = entries.some(entry => entry.type !== 'database');
+      const touched = this.restoreDatabaseTouched || this.restoreFilesTouched;
+      if (touched && !state.backupPath) {
+        throw new Error('恢复已中断且没有恢复前安全备份，请人工恢复数据后再启动 Picflow');
+      }
+      // Rebuild the exact create ledger before replaying either backup.
+      this.recoveryStages = [];
+      this.overwrittenRestoreFiles.clear();
+      this.createdRestoreFiles.clear();
+      this.createdRestoreDirs.clear();
+      for (const entry of entries) {
+        if (!['file', 'directory', 'stage', 'overwrite'].includes(entry.type)) continue;
+        if (!state.storageRoot || pathEscapes(state.storageRoot, entry.target)) {
+          throw new Error('Restore recovery journal contains a path outside storage');
+        }
+        if (entry.type === 'file') {
+          const identities = this.createdRestoreFiles.get(entry.target) || [];
+          this.createdRestoreFiles.set(entry.target, [...identities, entry]);
+        }
+        if (entry.type === 'directory') this.createdRestoreDirs.set(entry.target, entry);
+        if (entry.type === 'overwrite') this.overwrittenRestoreFiles.add(entry.target);
+        if (entry.type === 'stage') this.recoveryStages.push(entry.target);
+      }
+      if (touched) {
+        await this.attemptRollback(state.backupPath);
+        if (state.workflow) await workflowBackup.restore(state.workflow.state, state.workflow);
+      }
+      // The safety database includes the running restore record. Keep the
+      // reason visible after restart, including files-only interruptions.
+      await db('restore_runs').where({ id: state.runId, status: 'running' }).update({
+        completed_at: new Date(),
+        status: 'failed',
+        error_message: touched ? '恢复因服务中断而停止，已自动回滚' : '恢复因服务中断而停止，未修改恢复目标',
+        was_rollback_attempted: touched,
+        pre_restore_backup_path: state.backupPath || null,
+        restore_log: JSON.stringify(this.restoreLog),
+      });
+      await this.saveRecoveryState({ phase: touched ? 'rolled-back' : 'unchanged' });
+    }
+    if (state.workflow) await workflowBackup.release(state.workflow);
+    await this.recoveryJournal.clear(this.recoveryState);
+    this.recoveryState = null;
+    this.log('info', 'Interrupted restore recovery completed');
+    return true;
   }
 
   /**
@@ -343,9 +457,25 @@ class RestoreService {
     }
 
     this.isRunning = true;
+    try {
+      if (await this.recoveryJournal.read()) {
+        throw new Error('上一项恢复尚未完成，请先重启 Picflow 以继续恢复');
+      }
+    } catch (error) {
+      this.isRunning = false;
+      throw error;
+    }
+    this.recoveryState = null;
     this.restoreLog = [];
     this.preRestoreBackupPath = null; // Never reuse a safety backup from an earlier run.
     this.preservedMetaSnapshot = [];  // reset per run
+    this.restoreDatabaseTouched = false;
+    this.restoreFilesTouched = false;
+    this.createdRestoreFiles.clear();
+    this.createdRestoreDirs.clear();
+    this.rollbackStorageRoot = null;
+    this.recoveryStages = [];
+    this.overwrittenRestoreFiles.clear();
     const startTime = new Date();
     let restoreRun = null;
     let auditBeforeRestore = [];
@@ -354,6 +484,7 @@ class RestoreService {
     let workflowCompleted = false;
     let completedResponse = null;
     let workflowRecoverySafe = true;
+    let rollbackSucceeded = false;
 
     try {
       // Validate options
@@ -439,14 +570,23 @@ class RestoreService {
         };
       }
 
+      await this.saveRecoveryState({
+        version: 1, id: crypto.randomUUID(), phase: 'active', runId,
+        databaseTarget: this.databaseRecoveryTarget(),
+      });
+
       if (['full', 'database'].includes(options.restoreType) && manifest.metadata?.workflow_state) {
-        workflowCheckpoint = await workflowBackup.checkpoint('restore');
+        workflowCheckpoint = await workflowBackup.checkpoint('restore',
+          workflow => this.saveRecoveryState({ workflow }));
         if (!workflowCheckpoint) throw new Error('该备份包含精修状态，请先配置 Bridge 后恢复');
       }
       // Step 4: Create pre-restore backup (unless explicitly skipped)
       if (!options.skipPreBackup) {
         this.updateProgress('Creating pre-restore safety backup...');
         this.preRestoreBackupPath = await this.createPreRestoreBackup(options);
+        await this.saveRecoveryState({
+          backupPath: this.preRestoreBackupPath, storageRoot: this.rollbackStorageRoot,
+        });
         this.log('info', 'Pre-restore backup created', { path: this.preRestoreBackupPath });
       } else {
         this.log('warn', 'Pre-restore backup skipped at user request');
@@ -708,6 +848,7 @@ class RestoreService {
         result: restoreResult
       });
 
+      await this.saveRecoveryState({ phase: 'committed' });
       workflowCompleted = true;
       completedResponse = {
         success: true,
@@ -733,10 +874,10 @@ class RestoreService {
       // next attempt could be honest. Fixing the rollback here closes
       // the "every failed restore makes the next one worse" footgun.
       let rollbackAttempted = false;
-      let rollbackSucceeded = false;
       let rollbackError = null;
+      let databaseRollbackSucceeded = false;
       let workflowRollbackError = null;
-      if (this.preRestoreBackupPath) {
+      if (this.preRestoreBackupPath && (this.restoreDatabaseTouched || this.restoreFilesTouched)) {
         rollbackAttempted = true;
         try {
           this.log('info', 'Attempting rollback from pre-restore safety backup', {
@@ -747,14 +888,22 @@ class RestoreService {
           this.log('info', 'Rollback completed');
         } catch (rbErr) {
           rollbackError = rbErr.message;
+          databaseRollbackSucceeded = rbErr.rollbackResults?.database === 'succeeded';
           this.log('error', 'Rollback FAILED — install may be in a partial state',
             { error: rbErr.message, stack: rbErr.stack });
         }
-      } else {
+      } else if (this.restoreDatabaseTouched || this.restoreFilesTouched) {
         this.log('warn', 'No pre-restore backup available — cannot auto-rollback. ' +
           'Destination may be in a partial state. Verify restored files and the database before retrying.');
       }
 
+      if (this.restoreDatabaseTouched && !rollbackSucceeded && !databaseRollbackSucceeded) {
+        await require('../database/db').reinitPool().catch(poolError => {
+          this.log('error', 'Could not reopen database after failed restore', { error: poolError.message });
+        });
+      }
+
+      if (!(this.restoreDatabaseTouched || this.restoreFilesTouched)) workflowRecoverySafe = true;
       if (workflowCheckpoint && rollbackSucceeded) {
         try {
           await workflowBackup.restore(workflowCheckpoint.state, workflowCheckpoint);
@@ -771,7 +920,7 @@ class RestoreService {
       //   - rollback succeeded → destination is back to pre-restore state, safe to retry
       //   - rollback failed   → partial state, admin must inspect before next attempt
       //   - rollback skipped  → user opted out via skipPreBackup; same as above
-      if (restoreRun) {
+      if (restoreRun) try {
         if (auditBeforeRestore.length) {
           await replayBackupHistory(db, backupsBeforeRestore);
           restoreRun.id = await replayRestoreAudit(db, auditBeforeRestore, restoreRun.id);
@@ -780,7 +929,9 @@ class RestoreService {
           ? (rollbackSucceeded
             ? `${error.message} (rolled back successfully to pre-restore state)`
             : `${error.message} | ROLLBACK ALSO FAILED: ${rollbackError} — destination is in a partial state, inspect before retrying`)
-          : `${error.message} (no pre-restore backup available — destination may be partial)`;
+          : (this.restoreDatabaseTouched || this.restoreFilesTouched)
+            ? `${error.message} (no pre-restore backup available — destination may be partial)`
+            : error.message;
         if (workflowRollbackError) failureMessage += ` | 精修状态回滚失败：${workflowRollbackError}；同步保持暂停`;
         await db('restore_runs').where('id', restoreRun.id).update({
           completed_at: new Date(),
@@ -790,25 +941,37 @@ class RestoreService {
           pre_restore_backup_path: this.preRestoreBackupPath,
           restore_log: JSON.stringify(this.restoreLog)
         });
+      } catch (auditError) {
+        this.log('error', 'Could not record restore failure', { error: auditError.message });
       }
 
       throw error;
 
     } finally {
-      if (workflowCheckpoint) {
-        if (workflowCompleted || workflowRecoverySafe) {
-          await workflowBackup.release(workflowCheckpoint).catch(async error => {
-            this.log('error', error.message);
-            if (completedResponse) {
-              completedResponse.workflow_sync_paused = true;
-              completedResponse.warnings.push(error.message);
-              await db('restore_runs').where('id', restoreRun.id).update({ error_message: error.message })
-                .catch(recordError => this.log('error', `无法记录同步暂停警告：${recordError.message}`));
-            }
-          });
-        } else {
-          await workflowBackup.hold(workflowCheckpoint, '项目恢复或回滚不完整，请核对 Picflow 与精修状态后手动解除暂停')
-            .catch(error => this.log('error', `保持同步暂停失败：${error.message}`));
+      const recoverySafe = workflowCompleted || workflowRecoverySafe && (
+        rollbackSucceeded || !(this.restoreDatabaseTouched || this.restoreFilesTouched)
+      );
+      const pendingCheckpoint = workflowCheckpoint || this.recoveryState?.workflow;
+      try {
+        if (recoverySafe) {
+          if (this.recoveryState && !workflowCompleted) {
+            await this.saveRecoveryState({ phase: rollbackSucceeded ? 'rolled-back' : 'unchanged' });
+          }
+          if (pendingCheckpoint) await workflowBackup.release(pendingCheckpoint);
+          if (this.recoveryState) {
+            await this.recoveryJournal.clear(this.recoveryState);
+            this.recoveryState = null;
+          }
+        } else if (pendingCheckpoint) {
+          await workflowBackup.hold(pendingCheckpoint, '恢复或回滚不完整，重启后将尝试继续回滚');
+        }
+      } catch (error) {
+        this.log('error', 'Could not finalize restore recovery', { error: error.message });
+        if (completedResponse) {
+          completedResponse.workflow_sync_paused = Boolean(pendingCheckpoint);
+          completedResponse.warnings.push(error.message);
+          await db('restore_runs').where('id', restoreRun.id).update({ error_message: error.message })
+            .catch(recordError => this.log('error', `无法记录恢复收尾警告：${recordError.message}`));
         }
       }
       this.isRunning = false;
@@ -1239,15 +1402,25 @@ class RestoreService {
     const backupRoot = process.env.BACKUP_DIR || path.join(getStoragePath(), '..', 'backup');
     const backupPath = path.resolve(backupRoot, 'restore-safety', backupName);
     const tempRoot = path.resolve(this.tempDir);
-    const storageRoot = path.resolve(getStoragePath());
+    const backsUpFiles = options.restoreType === 'full' || options.restoreType === 'files';
+    const storagePath = process.env.STORAGE_PATH || path.join(__dirname, '../../../storage');
+    const storageRoot = backsUpFiles ? await fs.realpath(storagePath) : null;
     if (backupPath === tempRoot || backupPath.startsWith(tempRoot + path.sep) ||
-        (options.restoreType === 'full' && (backupPath === storageRoot || backupPath.startsWith(storageRoot + path.sep)))) {
+        (backsUpFiles && (backupPath === storageRoot || backupPath.startsWith(storageRoot + path.sep)))) {
       throw new Error('安全备份目录不能位于临时目录或正在备份的照片存储目录中');
     }
 
     await fs.mkdir(backupPath, { recursive: true });
 
     try {
+      if (backsUpFiles && this.recoveryState && isContainedInRealRoots(
+        await fs.realpath(this.recoveryJournal.directory), [storageRoot],
+      )) {
+        throw new Error('恢复日志必须位于照片存储之外');
+      }
+      if (backsUpFiles && isContainedInRealRoots(await fs.realpath(backupPath), [storageRoot])) {
+        throw new Error('安全备份目录不能位于正在备份的照片存储目录中');
+      }
       // Backup database
       if (options.restoreType === 'full' || options.restoreType === 'database') {
         this.log('info', 'Backing up current database...');
@@ -1271,12 +1444,11 @@ class RestoreService {
       }
 
       // Backup files
-      if (options.restoreType === 'full' || options.restoreType === 'files') {
+      if (backsUpFiles) {
         this.log('info', 'Backing up current files...');
-        const storagePath = process.env.STORAGE_PATH || path.join(__dirname, '../../../storage');
         const filesBackupPath = path.join(backupPath, 'files.tar.gz');
-
-        await spawnAsync('tar', ['-czf', filesBackupPath, '-C', path.dirname(storagePath), path.basename(storagePath)]);
+        await spawnAsync('tar', ['-czf', filesBackupPath, '-C', path.dirname(storageRoot), '--', path.basename(storageRoot)]);
+        this.rollbackStorageRoot = storageRoot;
       }
 
       // Create backup manifest
@@ -1291,6 +1463,11 @@ class RestoreService {
         path.join(backupPath, 'backup-manifest.json'),
         JSON.stringify(backupManifest, null, 2)
       );
+
+      for (const entry of await fs.readdir(backupPath)) await syncFile(path.join(backupPath, entry));
+      await syncDirectory(backupPath);
+      await syncDirectory(path.dirname(backupPath));
+      await syncDirectory(path.dirname(path.dirname(backupPath)));
 
       return backupPath;
 
@@ -1523,14 +1700,7 @@ class RestoreService {
     );
     this.log('info', 'Database dump checksum checked against the manifest');
 
-    // Decompress if needed
-    let restoreFile = dbBackupPath;
-    if (dbBackupPath.endsWith('.gz')) {
-      this.log('info', 'Decompressing database backup...');
-      const decompressedPath = dbBackupPath.replace('.gz', '');
-      await this.decompressFile(dbBackupPath, decompressedPath);
-      restoreFile = decompressedPath;
-    }
+    const { file: restoreFile, directory: extractedDump } = await this.prepareDatabaseDump(dbBackupPath);
 
     // Snapshot of operator-meta keys captured BEFORE the DROP.
     // Stashed onto `this.preservedMetaSnapshot` so the parent
@@ -1563,6 +1733,7 @@ class RestoreService {
         const dbPath = knexConfig.connection.filename;
 
         // Close all database connections
+        await this.recordRestoreMutation('database');
         await db.destroy();
 
         // Backup current database
@@ -1631,83 +1802,8 @@ class RestoreService {
           this.log('warn', `Could not snapshot restore-meta settings (continuing): ${err.message}`);
         }
 
-        // `psql` with no `-d` defaults to a database whose name matches
-        // the connecting user, NOT a maintenance DB. So on installs
-        // where the user's home DB doesn't exist (e.g. user=`picpeak`,
-        // target DB=`picpeak_prod`, no `picpeak` DB), the next two
-        // statements failed with:
-        //   FATAL: database "picpeak" does not exist
-        // even though the actual target DB was alive and connectable.
-        //
-        // Fix: explicitly connect to `postgres` (the maintenance DB
-        // every PG cluster ships with) for the DROP/CREATE. We can't
-        // connect to the target DB itself anyway — DROP DATABASE
-        // refuses to run while a connection is open to it.
-        //
-        // Use `DB_CHECK_DB` env var as an override hook (matches the
-        // pattern wait-for-db.sh already exposes) for installs where
-        // the `postgres` DB is restricted to superusers.
-        const maintenanceDb = process.env.DB_CHECK_DB || 'postgres';
-
-        // The backend's own knex pool holds N active connections to
-        // the target database (default 5-25 per knexfile.js). PostgreSQL
-        // refuses DROP DATABASE while any session is connected:
-        //   ERROR: database "X" is being accessed by other users
-        //   DETAIL: There are N other sessions using the database.
-        // We have to evict those sessions ourselves before issuing the
-        // DROP. Two-step approach:
-        //   1. Close knex's own pool so we don't fight ourselves.
-        //   2. pg_terminate_backend() the rest (other server replicas,
-        //      pg_stat_activity stragglers, leftover idle txns).
-        //
-        // After CREATE DATABASE, knex will lazily re-open the pool on
-        // the next query — handled by db.js's connection retry logic.
-        this.log('warn', 'Closing knex pool before dropping target database...');
-        try { await db.destroy(); } catch (poolErr) {
-          this.log('warn', `Pool destroy threw (continuing): ${poolErr.message}`);
-        }
-
-        this.log('warn', 'Terminating any remaining sessions on target database...', {
-          target: database,
-        });
-        // pg_terminate_backend takes a pid. Kill every session against
-        // the target DB except our own connection (which is to the
-        // maintenance DB anyway). Wrapped in `SELECT ... FROM ... WHERE`
-        // so we get one psql round-trip instead of N.
-        await spawnAsync('psql', [
-          '-h', host, '-p', String(port), '-U', user, '-d', maintenanceDb,
-          '-c',
-          'SELECT pg_terminate_backend(pid) FROM pg_stat_activity ' +
-          `WHERE datname = '${database.replace(/'/g, '\'\'')}' AND pid <> pg_backend_pid()`,
-        ], { env });
-
-        // Drop and recreate database (extremely dangerous!)
-        this.log('warn', 'Dropping and recreating PostgreSQL database...', {
-          target: database, via: maintenanceDb,
-        });
-
-        // WITH (FORCE) on Postgres 13+ kills any remaining connections
-        // atomically with the DROP. On older Postgres the FORCE option
-        // doesn't exist, so we fall back to plain DROP IF EXISTS — by
-        // which point pg_terminate_backend should have cleared the
-        // table. Try FORCE first, fall back to plain on syntax error.
-        try {
-          await spawnAsync('psql', ['-h', host, '-p', String(port), '-U', user, '-d', maintenanceDb,
-            '-c', `DROP DATABASE IF EXISTS "${database}" WITH (FORCE)`], { env });
-        } catch (forceErr) {
-          // PG < 13: WITH (FORCE) is a syntax error. Plain DROP after
-          // our pg_terminate_backend pass should now succeed.
-          this.log('info', 'DROP DATABASE WITH (FORCE) not supported — falling back to plain DROP', {
-            error: forceErr.message,
-          });
-          await spawnAsync('psql', ['-h', host, '-p', String(port), '-U', user, '-d', maintenanceDb,
-            '-c', `DROP DATABASE IF EXISTS "${database}"`], { env });
-        }
-
-        await spawnAsync('psql', ['-h', host, '-p', String(port), '-U', user, '-d', maintenanceDb, '-c', `CREATE DATABASE "${database}"`], { env });
-
-        // Restore from backup — this one DOES connect to the target DB.
-        await spawnFromFile('psql', ['-h', host, '-p', String(port), '-U', user, '-d', database], restoreFile, { env });
+        await this.recordRestoreMutation('database');
+        await this.replacePostgresDatabase(restoreFile);
 
         // Re-sync every SERIAL / IDENTITY sequence in the public schema
         // to MAX(id)+1 of its owning table. pg_dump emits setval()
@@ -1810,16 +1906,79 @@ END $$;`
       this.log('error', 'Database restore failed', { error: error.message });
       throw error;
     } finally {
-      // Clean up decompressed file
-      if (restoreFile !== dbBackupPath) {
-        await fs.unlink(restoreFile).catch(() => {});
+      if (extractedDump) await fs.rm(extractedDump, { recursive: true, force: true });
+    }
+  }
+
+  async ensureRestoreParent(storageRoot, parent) {
+    let dir = storageRoot;
+    const parts = path.relative(storageRoot, parent).split(path.sep).filter(Boolean);
+    for (const part of parts) {
+      dir = path.join(dir, part);
+      const current = await fs.lstat(dir).catch(error => {
+        if (error.code === 'ENOENT') return null;
+        throw error;
+      });
+      if (current) {
+        if (!current.isDirectory()) throw new Error('Restore destination parent is not a regular directory');
+        continue;
+      }
+      const stage = await this.createRestoreStage(path.dirname(dir));
+      try {
+        const stagedDir = path.join(stage, 'directory');
+        await fs.mkdir(stagedDir);
+        await syncDirectory(stage);
+        const identity = await fs.lstat(stagedDir);
+        await this.recordRestoreMutation('directory', dir, identity);
+        await fs.rename(stagedDir, dir);
+        this.createdRestoreDirs.set(dir, identity);
+        await syncDirectory(path.dirname(dir));
+      } finally {
+        await fs.rm(stage, { recursive: true, force: true });
       }
     }
   }
 
-  /**
-   * Perform files-only restore
-   */
+  async removeNewRestoreEntries() {
+    for (const [file, identity] of this.createdRestoreFiles) {
+      try {
+        const parent = path.dirname(file);
+        if (await fs.realpath(parent) !== parent) {
+          throw new Error(`Restore destination parent changed: ${parent}`);
+        }
+        const current = await fs.lstat(file);
+        const identities = Array.isArray(identity) ? identity : [identity];
+        if (!current.isFile() || !identities.some(item => current.dev === item.dev && current.ino === item.ino)) {
+          throw new Error(`Restore destination was replaced: ${file}`);
+        }
+        await fs.unlink(file);
+        await syncDirectory(parent);
+      } catch (error) {
+        if (error.code !== 'ENOENT') throw error;
+      }
+    }
+    for (const dir of [...this.createdRestoreDirs.keys()].reverse()) {
+      try {
+        if (await fs.realpath(path.dirname(dir)) !== path.dirname(dir)) {
+          throw new Error(`Restore destination parent changed: ${path.dirname(dir)}`);
+        }
+        const identity = this.createdRestoreDirs.get(dir);
+        if (identity) {
+          const current = await fs.lstat(dir);
+          if (!current.isDirectory() || current.dev !== identity.dev || current.ino !== identity.ino) {
+            throw new Error(`Restore directory was replaced: ${dir}`);
+          }
+        }
+        await fs.rmdir(dir);
+        await syncDirectory(path.dirname(dir));
+      } catch (error) {
+        // Leave unrelated files created during restore in place.
+        if (!['ENOENT', 'ENOTEMPTY'].includes(error.code)) throw error;
+      }
+    }
+  }
+
+  /** Restore the file manifest without publishing unverified bytes. */
   async performFilesRestore(backupPath, manifest) {
     this.updateProgress('Restoring files...');
 
@@ -1832,16 +1991,26 @@ END $$;`
     // Symlink checks below compare against the REAL root (macOS keeps
     // /var -> /private/var, for one).
     const realBackupRoot = await fs.realpath(backupPath);
+    await fs.mkdir(storagePath, { recursive: true });
+    const realStorageRoot = await fs.realpath(storagePath);
+    if (this.recoveryState && isContainedInRealRoots(
+      await fs.realpath(this.recoveryJournal.directory), [realStorageRoot],
+    )) {
+      throw new Error('The restore recovery journal must be outside photo storage');
+    }
+    if (this.rollbackStorageRoot && this.rollbackStorageRoot !== realStorageRoot) {
+      throw new Error('Restore storage location changed after creating the safety backup');
+    }
 
     for (const file of filesToRestore) {
       try {
         const sourcePath = path.join(backupPath, file.path);
-        const targetPath = path.join(storagePath, file.path);
+        const targetPath = path.join(realStorageRoot, file.path);
 
         // Containment guard (GHSA-fm58): a crafted manifest path like
         // `../../etc/cron.d/x` would otherwise escape the storage root and
         // overwrite arbitrary files. Skip any entry that escapes.
-        if (pathEscapes(backupPath, sourcePath) || pathEscapes(storagePath, targetPath)) {
+        if (pathEscapes(backupPath, sourcePath) || pathEscapes(realStorageRoot, targetPath)) {
           errors.push(`Refusing unsafe manifest path: ${file.path}`);
           continue;
         }
@@ -1864,70 +2033,58 @@ END $$;`
           continue;
         }
 
-        // Until the read stream takes the descriptor over, this loop owns
-        // it: a failure preparing the target (mkdir on a path blocked by a
-        // file, a full disk) must close it, or a manifest full of such
-        // entries runs the process out of descriptors.
-        let targetBackup = null;
+        let stagedDir;
         try {
-          // Create target directory
-          await fs.mkdir(path.dirname(targetPath), { recursive: true });
+          const parent = path.dirname(targetPath);
+          await this.ensureRestoreParent(realStorageRoot, parent);
+          const existing = await fs.lstat(targetPath).catch(error => {
+            if (error.code === 'ENOENT') return null;
+            throw error;
+          });
+          if (existing && !existing.isFile()) throw new Error('Restore destination is not a regular file');
 
-          // Check if target exists and create backup
-          try {
-            await fs.access(targetPath);
-            targetBackup = `${targetPath}.restore-backup`;
-            await fs.copyFile(targetPath, targetBackup);
-          } catch (error) {
-            // Target doesn't exist, no backup needed
+          // Validate on the target filesystem before replacing live data.
+          stagedDir = await this.createRestoreStage(parent);
+          const staged = path.join(stagedDir, 'file');
+          await writeBounded(sourceHandle.createReadStream(), staged, maxBytes, file.path);
+          if (file.checksum && await this.calculateChecksum(staged) !== file.checksum) {
+            throw new Error('Checksum verification failed');
           }
-        } catch (error) {
-          await sourceHandle.close().catch(() => {});
-          throw error;
-        }
-
-        try {
-          // Copy file from the vetted descriptor, bounded by the size limit.
-          // The read stream closes the handle when it ends or is destroyed.
-          await writeBounded(sourceHandle.createReadStream(), targetPath, maxBytes, file.path);
-
-          // Verify checksum if available
-          if (file.checksum) {
-            const restoredChecksum = await this.calculateChecksum(targetPath);
-            if (restoredChecksum !== file.checksum) {
-              throw new Error('Checksum verification failed');
-            }
-          }
-
-          // Set file permissions if available
-          if (file.permissions) {
-            await fs.chmod(targetPath, file.permissions);
-          }
-
-          // Set modification time
+          if (file.permissions) await fs.chmod(staged, file.permissions);
+          else if (existing) await fs.chmod(staged, existing.mode & 0o777);
           if (file.modified) {
             const mtime = new Date(file.modified);
-            await fs.utimes(targetPath, mtime, mtime);
+            await fs.utimes(staged, mtime, mtime);
           }
 
-          // Remove backup of previous file
-          if (targetBackup) {
-            await fs.unlink(targetBackup);
+          if (await fs.realpath(parent) !== parent) throw new Error('Restore destination parent changed while staging');
+          await syncFile(staged);
+          const identity = await fs.lstat(staged);
+          if (existing) {
+            const current = await fs.lstat(targetPath);
+            if (current.dev !== existing.dev || current.ino !== existing.ino) {
+              throw new Error('Restore destination changed while staging');
+            }
+            const newlyRestored = this.createdRestoreFiles.has(targetPath);
+            await this.recordRestoreMutation(newlyRestored ? 'file' : 'overwrite', targetPath, identity);
+            await fs.rename(staged, targetPath);
+            if (newlyRestored) this.createdRestoreFiles.set(targetPath, identity);
+          } else {
+            // Durable undo needs the exact inode before publication. An
+            // exclusive hardlink publishes those bytes without overwriting a
+            // file a concurrent writer created at this path.
+            await this.recordRestoreMutation('file', targetPath, identity);
+            await fs.link(staged, targetPath);
+            this.createdRestoreFiles.set(targetPath, identity);
           }
-
+          await syncDirectory(parent);
           restoredCount++;
-
           if (restoredCount % 100 === 0) {
             this.updateProgress(`Restored ${restoredCount}/${filesToRestore.length} files`);
           }
-
-        } catch (error) {
-          // Rollback on failure
-          if (targetBackup) {
-            await fs.copyFile(targetBackup, targetPath);
-            await fs.unlink(targetBackup);
-          }
-          throw error;
+        } finally {
+          await sourceHandle.close();
+          if (stagedDir) await fs.rm(stagedDir, { recursive: true, force: true });
         }
 
       } catch (error) {
@@ -2051,55 +2208,116 @@ END $$;`
     return verification;
   }
 
-  /**
-   * Attempt rollback using pre-restore backup
-   */
+  async replacePostgresDatabase(sqlFile) {
+    const { host, port, user, password, database } = knexConfig.connection;
+    const env = { ...process.env, PGPASSWORD: password };
+    const args = ['-X', '-v', 'ON_ERROR_STOP=1', '-h', host, '-p', String(port), '-U', user];
+    const maintenance = [...args, '-d', process.env.DB_CHECK_DB || 'postgres'];
+    const databaseIdentifier = '"' + database.replace(/"/g, '""') + '"';
+    const databaseLiteral = '\'' + database.replace(/'/g, '\'\'') + '\'';
+    await db.destroy();
+    await spawnAsync('psql', [...maintenance, '-c',
+      `SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = ${databaseLiteral} AND pid <> pg_backend_pid()`], { env });
+    try {
+      await spawnAsync('psql', [...maintenance, '-c', `DROP DATABASE IF EXISTS ${databaseIdentifier} WITH (FORCE)`], { env });
+    } catch (error) {
+      if (!/syntax error/i.test(error.stderr || error.message)) throw error;
+      await spawnAsync('psql', [...maintenance, '-c', `DROP DATABASE IF EXISTS ${databaseIdentifier}`], { env });
+    }
+    await spawnAsync('psql', [...maintenance, '-c', `CREATE DATABASE ${databaseIdentifier}`], { env });
+    await spawnFromFile('psql', [...args, '-d', database], sqlFile, { env });
+  }
+
+  async cleanInterruptedRestoreStages() {
+    for (const stage of this.recoveryStages) {
+      if (!path.basename(stage).startsWith(`.picflow-restore-${this.recoveryState.id}-`)) {
+        throw new Error('Restore recovery journal contains an invalid staging path');
+      }
+      const parent = path.dirname(stage);
+      const realParent = await fs.realpath(parent).catch(error => {
+        if (error.code === 'ENOENT') return null;
+        throw error;
+      });
+      if (realParent === null) continue;
+      if (realParent !== parent) throw new Error('Restore staging parent changed');
+      await fs.rm(stage, { recursive: true, force: true });
+      await syncDirectory(parent);
+    }
+  }
+
+  /** Recover only the parts the restore actually modified. */
   async attemptRollback(preRestoreBackupPath) {
     this.log('warn', 'Attempting rollback to pre-restore state...');
 
-    try {
-      // Read backup manifest
-      const manifestPath = path.join(preRestoreBackupPath, 'backup-manifest.json');
-      // Parsed for its side effect: throws if the manifest is missing/corrupt.
-      JSON.parse(await fs.readFile(manifestPath, 'utf8'));
+    // The same safety manifest anchors both rollback steps. Do not touch
+    // either destination if it is missing or unreadable.
+    JSON.parse(await fs.readFile(path.join(preRestoreBackupPath, 'backup-manifest.json'), 'utf8'));
 
-      // Restore database if backed up
-      const dbBackupPath = path.join(preRestoreBackupPath, 'database.sql.gz');
-      if (await fs.access(dbBackupPath).then(() => true).catch(() => false)) {
-        const decompressedPath = dbBackupPath.replace('.gz', '');
-        await this.decompressFile(dbBackupPath, decompressedPath);
+    const rollbackResults = {};
+    const failures = [];
+    const runStep = async (part, rollback) => {
+      try {
+        await rollback();
+        rollbackResults[part] = 'succeeded';
+        this.log('info', `Rollback succeeded: ${part}`);
+      } catch (error) {
+        rollbackResults[part] = 'failed';
+        failures.push(`${part}: ${error.message}`);
+        this.log('error', `Rollback failed: ${part}`, { error: error.message });
+      }
+    };
 
-        if (this.dbType === 'sqlite') {
-          const dbPath = knexConfig.connection.filename;
-          // Defense in depth: same dot-command injection surface as the
-          // main restore path (GHSA-xfvx), even though this path is
-          // internally generated rather than manifest-controlled.
-          assertSafeSqlitePath(decompressedPath);
-          await spawnAsync('sqlite3', [dbPath, `.restore '${decompressedPath}'`]);
-        } else {
-          const { host, port, user, password, database } = knexConfig.connection;
-          const env = { ...process.env, PGPASSWORD: password };
-          await spawnFromFile('psql', ['-h', host, '-p', String(port), '-U', user, '-d', database], decompressedPath, { env });
+    if (this.restoreDatabaseTouched) {
+      await runStep('database', async () => {
+        const dbBackupPath = path.join(preRestoreBackupPath, 'database.sql.gz');
+        const decompressedPath = path.join(preRestoreBackupPath, 'database.sql');
+        try {
+          await this.decompressFile(dbBackupPath, decompressedPath);
+          if (this.dbType === 'sqlite') {
+            await db.destroy();
+            const dbPath = knexConfig.connection.filename;
+            assertSafeSqlitePath(decompressedPath);
+            await spawnAsync('sqlite3', [dbPath, `.restore '${decompressedPath}'`]);
+            const { stdout } = await spawnAsync('sqlite3', [dbPath, 'PRAGMA integrity_check']);
+            if (stdout.trim() !== 'ok') throw new Error('SQLite rollback integrity check failed');
+          } else {
+            await this.replacePostgresDatabase(decompressedPath);
+          }
+          await require('../database/db').reinitPool();
+          await invalidateSessionsIssuedSoFar();
+        } finally {
+          await fs.unlink(decompressedPath).catch(() => {});
         }
-
-        await fs.unlink(decompressedPath);
-        // The identity tables changed again; see step 6b in restore().
-        await invalidateSessionsIssuedSoFar();
-      }
-
-      // Restore files if backed up
-      const filesBackupPath = path.join(preRestoreBackupPath, 'files.tar.gz');
-      if (await fs.access(filesBackupPath).then(() => true).catch(() => false)) {
-        const storagePath = process.env.STORAGE_PATH || path.join(__dirname, '../../../storage');
-        await spawnAsync('tar', ['-xzf', filesBackupPath, '-C', path.dirname(storagePath)]);
-      }
-
-      this.log('info', 'Rollback completed successfully');
-
-    } catch (error) {
-      this.log('error', 'Rollback failed', { error: error.message });
-      throw new Error(`Rollback failed: ${error.message}. Manual intervention may be required.`);
+      });
     }
+
+    if (this.restoreFilesTouched) {
+      await runStep('files', async () => {
+        const storageRoot = this.rollbackStorageRoot;
+        const { getStoragePath } = require('../config/storage');
+        if (!storageRoot || await fs.realpath(getStoragePath()) !== storageRoot
+            || await fs.realpath(storageRoot) !== storageRoot) {
+          throw new Error('Original storage location is no longer available for rollback');
+        }
+        const filesBackupPath = path.join(preRestoreBackupPath, 'files.tar.gz');
+        await spawnAsync('tar', ['-xzf', filesBackupPath, '-C', path.dirname(storageRoot)]);
+        await this.cleanInterruptedRestoreStages();
+        await this.removeNewRestoreEntries();
+        for (const file of this.overwrittenRestoreFiles) {
+          if (await fs.realpath(file) !== file) throw new Error(`Rollback file changed: ${file}`);
+          await syncFile(file);
+          await syncDirectory(path.dirname(file));
+        }
+      });
+    }
+
+    if (failures.length) {
+      const statuses = Object.entries(rollbackResults).map(([part, result]) => `${part} ${result}`).join(', ');
+      const error = new Error(`Rollback failed (${statuses}): ${failures.join('; ')}. Manual intervention may be required.`);
+      error.rollbackResults = rollbackResults;
+      throw error;
+    }
+    this.log('info', 'Rollback completed successfully');
   }
 
   // Utility methods
@@ -2126,6 +2344,27 @@ END $$;`
     const source = createReadStream(inputPath);
     const destination = createWriteStream(outputPath);
     await pipeline(source, gzip, destination);
+  }
+
+  async prepareDatabaseDump(inputPath) {
+    if (!inputPath.endsWith('.gz')) return { file: inputPath };
+    await fs.mkdir(this.tempDir, { recursive: true });
+    const directory = await fs.mkdtemp(path.join(this.tempDir, 'database-'));
+    try {
+      let file = path.join(directory, 'dump');
+      await this.decompressFile(inputPath, file);
+      if (this.dbType === 'postgresql' && await hasGzipHeader(file)) {
+        const sql = path.join(directory, 'legacy.sql');
+        await this.decompressFile(file, sql);
+        if (await hasGzipHeader(sql)) throw new Error('Unsupported PostgreSQL backup: more than two gzip layers');
+        await fs.unlink(file);
+        file = sql;
+      }
+      return { file, directory };
+    } catch (error) {
+      await fs.rm(directory, { recursive: true, force: true });
+      throw error;
+    }
   }
 
   /**

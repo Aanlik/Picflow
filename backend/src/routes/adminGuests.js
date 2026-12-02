@@ -169,6 +169,7 @@ router.get(
     try {
       const { eventId } = req.params;
       const event = await db('events').where({ id: eventId }).first();
+      if (!event) return res.status(404).json({ error: 'Event not found' });
 
       const rows = await db('guest_invites')
         .leftJoin('gallery_guests', 'gallery_guests.id', 'guest_invites.guest_id')
@@ -540,6 +541,10 @@ router.delete(
       await db('customer_download_attempts').where({ event_id: eventId, guest_id: guestId }).del();
       await db('guest_invites').where({ event_id: eventId, guest_id: guestId }).whereNull('revoked_at').update({ revoked_at: db.fn.now() });
 
+      await db('photo_retouch_requests').where({ event_id: eventId, guest_id: guestId })
+        .whereNotIn('status', ['cancelled', 'completed', 'closed'])
+        .update({ status: 'cancelled', updated_at: new Date().toISOString() });
+
       await db('gallery_guests').where({ id: guestId }).update({
         is_deleted: true,
         name: 'Removed',
@@ -614,6 +619,10 @@ router.post(
           throw new ValidationError('All guests must be active and belong to the same event');
         }
         const merged = await feedbackService.mergeGuestFeedback(keepId, mergeIds, trx);
+        const survivor = all.find(guest => Number(guest.id) === keepId);
+        await trx('photo_retouch_requests').where({ event_id: eventId }).whereIn('guest_id', mergeIds)
+          .whereNotIn('status', ['cancelled', 'completed', 'closed'])
+          .update({ guest_id: keepId, guest_identifier: survivor.identifier, guest_name: survivor.name });
 
         // Carry any unredeemed invite over to the survivor BEFORE the source row
         // is soft-deleted (#1210 review). guest_invites.guest_id points at a real

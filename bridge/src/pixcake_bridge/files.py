@@ -1,8 +1,10 @@
+import ctypes
 import errno
 import hashlib
 import os
 import shutil
 import subprocess
+import sys
 import time
 import unicodedata
 from pathlib import Path
@@ -100,8 +102,12 @@ def index_files(root: Path, extensions: set[str], exclude_dirs: set[str] | None 
         if any(part.casefold() in excluded for part in relative.parts[:-1]):
             continue
         if p.suffix.lower() in extensions and p.is_file():
-            safe_file(p, root)
-            result.setdefault(stem_key(p.name), []).append(p)
+            try:
+                safe_file(p, root)
+                key = stem_key(p.name)
+            except ValueError:
+                continue
+            result.setdefault(key, []).append(p)
     return result
 
 
@@ -144,6 +150,26 @@ def sha256(path: Path):
     return h.hexdigest()
 
 
+def publish_copy(tmp: Path, dest: Path):
+    """Publish verified bytes, atomically, without overwriting an existing destination."""
+    try:
+        os.link(tmp, dest, follow_symlinks=False)
+        return
+    except OSError as error:
+        if sys.platform != "linux" or error.errno not in {errno.EPERM, errno.EACCES, errno.ENOTSUP, errno.EMLINK}:
+            raise
+        rename = getattr(ctypes.CDLL(None, use_errno=True), "renameat2", None)
+        if rename is None:
+            raise
+        rename.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
+        rename.restype = ctypes.c_int
+        # Linux AT_FDCWD and RENAME_NOREPLACE. Unlike plain rename, this
+        # cannot clobber an editor's file created after the initial check.
+        if rename(-100, os.fsencode(tmp), -100, os.fsencode(dest), 1) != 0:
+            code = ctypes.get_errno()
+            raise OSError(code, os.strerror(code), dest) from error
+
+
 def materialize(source: Path, dest: Path, mode="auto"):
     """Never chmod or otherwise mutate source, including through a hardlink."""
     if dest.exists() or dest.is_symlink():
@@ -176,8 +202,7 @@ def materialize(source: Path, dest: Path, mode="auto"):
             tmp.chmod(0o444)
         if sha256(source) != sha256(tmp):
             raise ValueError("RAW 副本校验失败")
-        # Exclusive link publishes atomically without ever overwriting.
-        os.link(tmp, dest, follow_symlinks=False)
+        publish_copy(tmp, dest)
         return method
     finally:
         if tmp.exists():

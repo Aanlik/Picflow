@@ -3,10 +3,13 @@ import time
 import uuid
 import json
 import logging
+import re
+import stat
 from collections import Counter
 from pathlib import Path
 
 from sqlalchemy import func, select
+from sqlalchemy.exc import SQLAlchemyError
 
 from .filenames import normalize_filename
 from .client import ApiError
@@ -23,6 +26,47 @@ from .storage_layout import (
 
 STAGES = ["SELECTING", "EDITING", "DELIVERED", "ARCHIVED"]
 logger = logging.getLogger(__name__)
+ORPHAN_SNAPSHOT_INTERVAL = 3600
+PENDING_SNAPSHOT_NAME = re.compile(r"pending-[0-9a-f]{32}\.(?:jpg|jpeg|png)")
+
+
+def sweep_orphan_snapshots(history, referenced, cutoff):
+    if history.is_symlink() or not history.is_dir():
+        return 0
+    root = history.resolve(strict=True)
+    protected = {Path(value).resolve() for value in referenced if value}
+    removed = 0
+    for folder in root.iterdir():
+        if not (folder.name.isascii() and folder.name.isdecimal()):
+            continue
+        try:
+            if not stat.S_ISDIR(folder.lstat().st_mode):
+                continue
+            for candidate in folder.iterdir():
+                if not PENDING_SNAPSHOT_NAME.fullmatch(candidate.name):
+                    continue
+                info = candidate.lstat()
+                if stat.S_ISREG(info.st_mode) and info.st_mtime < cutoff and candidate not in protected:
+                    safe_file(candidate, root)
+                    candidate.unlink()
+                    removed += 1
+        except FileNotFoundError:
+            # The editor may have removed the folder or file already.
+            continue
+        except (OSError, ValueError) as error:
+            logger.warning("Could not clean Bridge temporary files in %s: %s", folder, error)
+    return removed
+
+
+
+class MaintenanceError(ValueError):
+    pass
+
+
+def delivery_marker(filename, digest, suffix):
+    tail = f".__bridge_{digest}{suffix}"
+    stem = Path(filename).stem.encode()[:240 - len(tail.encode())].decode(errors="ignore")
+    return safe_name(stem + tail)
 
 
 def index_source_roots(roots, extensions, exclude_dirs=None):
@@ -61,6 +105,7 @@ class Engine:
         self.checkpoint_info = None
         self.stability = Stability(config.stable_seconds)
         self.wake = asyncio.Event()
+        self.next_snapshot_sweep = {}
         self.rebase_layout_paths()
         with sessions() as s:
             for p in config.projects:
@@ -205,6 +250,7 @@ class Engine:
 
         source_existed = bool(record.get("source_existed"))
         if old_root != new_root:
+            same_directory = old_root.exists() and new_root.exists() and old_root.samefile(new_root)
             new_has_data = self._directory_has_entries(new_root)
             # Validate managed children before moving the project root. If an
             # old workspace contains a symlink, leave the whole tree where it
@@ -215,7 +261,7 @@ class Engine:
                     if child.is_symlink() or (child.exists() and not child.is_dir()):
                         raise ValueError(f"项目工作目录不是普通文件夹：{directory}")
             if old_root.exists():
-                if new_root.exists():
+                if new_root.exists() and not same_directory:
                     if new_has_data:
                         raise ValueError(f"目标项目文件夹已有内容，未合并或覆盖：{new_root.name}")
                     new_root.rmdir()
@@ -311,7 +357,9 @@ class Engine:
         for other in self.config.projects:
             if other.event_id != cfg.event_id and other.selected.parent == new_root:
                 raise ValueError(f"另一个 Picflow 项目已使用同名交付文件夹：{new_root.name}")
-        if new_root != old_root and new_root.exists() and self._directory_has_entries(new_root):
+        if (new_root != old_root and new_root.exists()
+                and not (old_root.exists() and new_root.samefile(old_root))
+                and self._directory_has_entries(new_root)):
             raise ValueError(f"目标项目文件夹已有内容，未覆盖或合并：{new_root.name}")
 
         record = {
@@ -331,7 +379,7 @@ class Engine:
         from .checkpoints import refresh
         refresh(self)
         if self.maintenance_until > time.monotonic():
-            raise ValueError("正在备份或恢复精修状态，请稍后重试")
+            raise MaintenanceError("正在备份或恢复精修状态，请稍后重试")
 
     def set_stage(self, event_id, stage):
         self.require_writable()
@@ -340,7 +388,7 @@ class Engine:
         with self.sessions() as s:
             p = s.scalar(select(Project).where(Project.event_id == event_id))
             if p is None:
-                raise ValueError("项目不存在")
+                raise LookupError("项目不存在")
             if stage == "ARCHIVED" and p.stage != "ARCHIVED":
                 p.previous_stage = p.stage if p.stage in {"SELECTING", "EDITING", "DELIVERED"} else "SELECTING"
             elif stage != "ARCHIVED":
@@ -356,7 +404,7 @@ class Engine:
         with self.sessions() as s:
             p = s.scalar(select(Project).where(Project.event_id == event_id))
             if p is None:
-                raise ValueError("项目不存在")
+                raise LookupError("项目不存在")
             if p.stage == "ARCHIVED":
                 p.stage = p.previous_stage if p.previous_stage in {"SELECTING", "EDITING", "DELIVERED"} else "SELECTING"
                 p.previous_stage = None
@@ -416,6 +464,27 @@ class Engine:
         if s.scalar(select(Error).where(Error.project_id == project.id, Error.message == message, Error.resolved == False)) is None:
             s.add(Error(project_id=project.id, message=message))
 
+    async def cleanup_orphan_snapshots(self, cfg):
+        now_monotonic = time.monotonic()
+        if now_monotonic < self.next_snapshot_sweep.get(cfg.event_id, 0):
+            return
+        self.next_snapshot_sweep[cfg.event_id] = now_monotonic + ORPHAN_SNAPSHOT_INTERVAL
+        try:
+            # Protect every database reference, including old/failed tasks and
+            # user uploads. IDs of photos no longer in the DB may still have
+            # genuinely orphaned Bridge staging files.
+            with self.sessions() as session:
+                referenced = list(session.scalars(select(Delivery.snapshot).union_all(
+                    select(Withdrawal.snapshot), select(Photo.upload_snapshot_path),
+                )))
+            removed = await asyncio.to_thread(
+                sweep_orphan_snapshots, cfg.history, referenced, time.time() - ORPHAN_SNAPSHOT_INTERVAL,
+            )
+            if removed:
+                logger.info("event %s: cleaned %s orphaned Bridge temporary snapshots", cfg.event_id, removed)
+        except (OSError, ValueError, SQLAlchemyError) as error:
+            logger.warning("event %s: Bridge temporary-file cleanup skipped: %s", cfg.event_id, error)
+
     async def sync(self, event_id=None):
         async with self.lock:
             outcomes = []
@@ -426,6 +495,7 @@ class Engine:
             for cfg in self.config.projects:
                 if event_id is not None and cfg.event_id != event_id:
                     continue
+                await self.cleanup_orphan_snapshots(cfg)
                 name_sync_error = None
                 try:
                     metadata = await self.client.project_metadata(cfg.event_id)
@@ -479,7 +549,14 @@ class Engine:
                             message = f"RAW 素材目录不可用（{missing_root}）：{detail}"
                             self.record_error(s, project, message)
                             logger.warning("event %s: %s", cfg.event_id, message)
-                        counts = Counter(stem_key(p["source_filename"]) for p in remote if p.get("source_filename"))
+                        counts = Counter()
+                        for item in remote:
+                            source_name = normalize_filename(item.get("source_filename") or "")
+                            try:
+                                counts[stem_key(source_name)] += 1
+                            except ValueError:
+                                # The per-photo pass records the invalid filename.
+                                continue
                         for item in remote:
                             photo = s.scalar(select(Photo).where(Photo.project_id == project.id, Photo.photo_id == item["id"]))
                             if photo is None:
@@ -579,11 +656,11 @@ class Engine:
                 "errors": [error for item in outcomes for error in item["errors"]][:20],
             }
 
-    def _uploaded_source_snapshot(self, cfg, photo):
+    async def _uploaded_source_snapshot(self, cfg, photo):
         if photo.upload_snapshot_path:
             source = Path(photo.upload_snapshot_path)
             safe_file(source, cfg.history)
-            digest = sha256(source)
+            digest = await asyncio.to_thread(sha256, source)
             if photo.upload_snapshot_hash and digest != photo.upload_snapshot_hash:
                 raise ValueError("用户上传原图历史快照校验失败")
             photo.upload_snapshot_hash = digest
@@ -593,7 +670,7 @@ class Engine:
             selected = Path(photo.selected_path)
             if selected.exists() or selected.is_symlink():
                 safe_file(selected, cfg.selected)
-                digest = sha256(selected)
+                digest = await asyncio.to_thread(sha256, selected)
                 if photo.materialized_hash and digest != photo.materialized_hash:
                     raise ValueError("待精修用户原图副本已变更，拒绝继续处理")
                 return selected
@@ -630,7 +707,7 @@ class Engine:
                 photo.upload_source_key = photo._fallback_source_key
             is_upload = bool(photo.upload_source_key or photo.upload_snapshot_path)
             if is_upload:
-                source = self._uploaded_source_snapshot(cfg, photo)
+                source = await self._uploaded_source_snapshot(cfg, photo)
                 photo.source_kind = "UPLOAD"
             else:
                 if photo.raw_override:
@@ -795,8 +872,7 @@ class Engine:
                         staged = directory / ("withdraw-" + uuid.uuid4().hex + proof.suffix.lower())
                         digest = await asyncio.to_thread(snapshot, proof, staged, self.config.max_bytes)
                         task.snapshot = str(staged)
-                        task.marker = f"{Path(photo.work_filename or photo.source_filename).stem}.__bridge_{digest}{proof.suffix.lower()}"
-                        safe_name(task.marker)
+                        task.marker = delivery_marker(photo.work_filename or photo.source_filename, digest, proof.suffix.lower())
                         s.commit()
                     if task.state in {"UPLOADING", "UNKNOWN"}:
                         remote = await self.client.photos(cfg.event_id)
@@ -823,6 +899,14 @@ class Engine:
                         task.state = "CLEANUP"
                         s.commit()
                     rendered = (await asyncio.to_thread(index_files, cfg.final, FINAL_EXTENSIONS)).get(stem_key(photo.work_filename or photo.source_filename), [])
+                    overrides = json.loads(photo.final_overrides or "{}")
+                    if overrides:
+                        siblings = s.scalars(select(Photo).where(Photo.project_id == project.id, Photo.id != photo.id))
+                        shared = {str(Path(value)) for sibling in siblings for value in json.loads(sibling.final_overrides or "{}").values()}
+                        rendered = list(dict.fromkeys([*rendered, *(
+                            cfg.final / value for value in overrides.values()
+                            if str(Path(value)) not in shared and ((cfg.final / value).exists() or (cfg.final / value).is_symlink())
+                        )]))
                     deliveries = list(s.scalars(select(Delivery).where(Delivery.photo_pk == photo.id)))
                     # Preflight every file before deleting any of them.
                     for row in deliveries:
@@ -836,6 +920,7 @@ class Engine:
                     for row in deliveries:
                         Path(row.snapshot).unlink(missing_ok=True)
                         row.state, row.error, row.updated = "WITHDRAWN", None, now()
+                    photo.final_overrides = None
                     photo.delivery_hash = None
                     photo.remote_filename = task.marker
                     photo.added_during_editing = False
@@ -878,7 +963,7 @@ class Engine:
                 blocked = False
                 for previous in uncertain:
                     if photo.remote_filename == previous.marker:
-                        self.success(s, cfg, photo, previous)
+                        self.success(s, cfg, photo, previous, complete_task=True)
                     else:
                         blocked = True
                 if blocked:
@@ -925,7 +1010,12 @@ class Engine:
                             continue
                         current_digest = await asyncio.to_thread(sha256, current_source)
                         if current_digest != photo.delivery_hash:
-                            version, candidates = current_version, current_candidates
+                            historical = s.scalar(select(Delivery.id).where(
+                                Delivery.photo_pk == photo.id, Delivery.sha256 == current_digest,
+                                Delivery.state == "SUCCESS",
+                            ))
+                            if historical is None:
+                                version, candidates = current_version, current_candidates
 
                 if not candidates:
                     version = current_version + 1
@@ -968,8 +1058,7 @@ class Engine:
                     # Marker is recoverable via the constrained internal
                     # integration route, so a response lost after commit can
                     # be reconciled on restart.
-                    marker = f"{Path(photo.work_filename or photo.source_filename).stem}.__bridge_{digest}{source.suffix.lower()}"
-                    safe_name(marker)
+                    marker = delivery_marker(photo.work_filename or photo.source_filename, digest, source.suffix.lower())
                     delivery = Delivery(photo_pk=photo.id, sha256=digest, version=version, marker=marker, snapshot=str(staged))
                     s.add(delivery)
                 elif delivery.state == "SUCCESS":
@@ -1067,13 +1156,6 @@ class Engine:
         delivery.state, delivery.error, delivery.updated = "SUCCESS", None, now()
         s.commit()
         self.prune_successful_snapshots(s, cfg, photo)
-        # A crash during snapshot->DB commit can leave an unreferenced staged
-        # file; cleanup only the per-photo Bridge-owned history namespace.
-        referenced = {d.snapshot for d in s.scalars(select(Delivery).where(Delivery.photo_pk == photo.id))}
-        directory = cfg.history / str(photo.photo_id)
-        for p in directory.glob("pending-*"):
-            if str(p) not in referenced and p.is_file() and not p.is_symlink():
-                p.unlink()
 
     def retry(self, event_id):
         self.require_writable()

@@ -15,6 +15,7 @@
  */
 
 const knexConfig = require('../knexfile');
+const { RestoreRecoveryJournal, recoveryDataDirectory } = require('../src/services/restoreRecoveryJournal');
 
 // Must cover every level resolveBootEngine uses. An incomplete shim threw
 // inside the conflict path, was swallowed by the catch below, and fell back to
@@ -33,6 +34,21 @@ const CONFLICT_EXIT = 3;
 
 (async () => {
   let client = knexConfig.client;
+  // The target can be empty after DROP/CREATE. In that case population
+  // probes must not switch engines before the recorded target is recovered.
+  let pending;
+  try {
+    pending = await new RestoreRecoveryJournal(recoveryDataDirectory(knexConfig)).read();
+  } catch (error) {
+    logger.error(`Cannot read the restore recovery journal: ${error.message}`);
+    process.exit(CONFLICT_EXIT);
+  }
+  if (pending) {
+    const type = pending.databaseTarget?.type;
+    if (!['sqlite', 'postgresql'].includes(type)) process.exit(CONFLICT_EXIT);
+    process.stdout.write(type === 'sqlite' ? 'sqlite3' : 'pg');
+    return;
+  }
   try {
     const { resolveBootEngine } = require('../src/utils/databaseEngine');
     const decision = await resolveBootEngine({ knexConfig, logger });

@@ -402,8 +402,10 @@ export class DownloadEngine {
         this.update({ ...task });
         await this.sync(task);
       }
+      if (controller.signal.aborted) throw new DOMException("Aborted", "AbortError");
       task.state = "received";
       await this.sync(task);
+      if (controller.signal.aborted) throw new DOMException("Aborted", "AbortError");
     } catch (error) {
       if (controller.signal.aborted) {
         task.state = this.cancelled.has(task.id) ? "cancelled" : "paused";
@@ -425,6 +427,11 @@ export class DownloadEngine {
     } finally {
       clearInterval(heartbeat);
       if (claimed) await this.persist(task).catch(() => {});
+      if (this.cancelled.has(task.id) && task.state !== "cancelled") {
+        task.state = "cancelled";
+        task.error = undefined;
+        await this.sync(task);
+      }
       this.controllers.delete(task.id);
       this.cancelled.delete(task.id);
       if (task.state === "cancelled") {

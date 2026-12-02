@@ -741,7 +741,7 @@ router.get('/:id/download', adminAuth, requirePermission('archives.download'), r
 
     // Stream the file
     const fileStream = require('fs').createReadStream(fullArchivePath);
-    fileStream.pipe(res);
+    await require('node:stream/promises').pipeline(fileStream, res);
 
     // Log download
     await db('activity_logs').insert({
@@ -754,7 +754,7 @@ router.get('/:id/download', adminAuth, requirePermission('archives.download'), r
     });
   } catch (error) {
     logger.error('Archive download error:', error);
-    res.status(500).json({ error: 'Failed to download archive' });
+    if (!res.headersSent && !res.destroyed) res.status(500).json({ error: 'Failed to download archive' });
   }
 });
 

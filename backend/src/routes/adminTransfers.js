@@ -389,13 +389,17 @@ router.get('/:id/uploads/:uploadId/download',
     if (!upload) return res.status(404).json({ error: 'Upload not found' });
     res.setHeader('Content-Type', upload.mime_type || 'application/octet-stream');
     res.setHeader('Content-Disposition', buildContentDisposition(upload.original_filename));
-    if (upload.localPath && fs.existsSync(upload.localPath)) {
-      return fs.createReadStream(upload.localPath).pipe(res);
+    const stream = upload.localPath && fs.existsSync(upload.localPath)
+      ? fs.createReadStream(upload.localPath)
+      : await getStorage().get(upload.stored_path);
+    try {
+      await require('node:stream/promises').pipeline(stream, res);
+    } catch (error) {
+      if (!res.destroyed) throw error;
+      if (error.code !== 'ERR_STREAM_PREMATURE_CLOSE') {
+        logger.warn('Could not stream transfer upload', { uploadId: req.params.uploadId, error: error.message });
+      }
     }
-    // S3 / non-local backend: stream via the storage abstraction.
-    const { getStorage } = require('../services/storage');
-    const stream = await getStorage().get(upload.stored_path);
-    return stream.pipe(res);
   }),
 );
 

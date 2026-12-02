@@ -35,7 +35,7 @@ const downloadZipService = require('../services/downloadZipService');
 const { findReplacementCandidate, replacePhoto } = require('../services/photoReplacementService');
 const { requireEventOwnership, canAccessEvent } = require('../middleware/ownership');
 const { getStorage } = require('../services/storage');
-const { errorResponse } = require('../utils/routeHelpers');
+const { errorResponse, handleAsync } = require('../utils/routeHelpers');
 const logger = require('../utils/logger');
 const router = express.Router();
 const { listUnknownSources, classifyUnknownSource, listReviewedSources, changeReviewedSource } = require('../services/downloadSourceReview');
@@ -681,7 +681,7 @@ router.get(
   '/uploads/:upload_id/stream',
   adminAuth,
   requirePermission('photos.view'),
-  async (req, res) => {
+  handleAsync(async (req, res) => {
     const group = await loadUploadGroup(req, res);
     if (!group) return;
 
@@ -707,6 +707,7 @@ router.get(
           event_id: group.event.id,
           ...summary,
         });
+        if (closed) return;
         if (payload !== lastJson) {
           lastJson = payload;
           res.write(`data: ${payload}\n\n`);
@@ -723,14 +724,13 @@ router.get(
       }
     };
 
-    await send();
-    timer = setInterval(send, 1500);
-
-    req.on('close', () => {
+    res.once('close', () => {
       closed = true;
       if (timer) clearInterval(timer);
     });
-  }
+    await send();
+    if (!closed) timer = setInterval(send, 1500);
+  })
 );
 
 // Retry a failed photo — flip back to 'pending' so the worker picks it
@@ -1773,6 +1773,7 @@ router.post('/:eventId/chunked-upload/:uploadId/chunk/:chunkIndex', adminAuth, r
 
 // Complete chunked upload and process the file
 router.post('/:eventId/chunked-upload/:uploadId/complete', adminAuth, requirePermission('photos.upload'), requireEventOwnership, async (req, res) => {
+  let mergedDirectory;
   try {
     const { eventId, uploadId } = req.params;
     const { category_id } = req.body;
@@ -1783,11 +1784,14 @@ router.post('/:eventId/chunked-upload/:uploadId/complete', adminAuth, requirePer
     if (!event) {
       return res.status(404).json({ error: 'Event not found' });
     }
-    const rawParsed = category_id ? parseInt(category_id, 10) : NaN;
-    const parsedCategoryId = rawParsed > 0 ? rawParsed : null;
-    if (parsedCategoryId && !(await findScopedCategory(event.id, parsedCategoryId))) {
-      await chunkedUpload.abortUpload(uploadId, { owner: uploadOwner(req) }).catch(() => {});
-      return res.status(400).json(outOfScopeCategoryError(parsedCategoryId));
+    let categoryId = null;
+    if (category_id !== undefined && category_id !== null && category_id !== '') {
+      categoryId = Number(category_id);
+      if (!/^\d+$/.test(String(category_id)) || !Number.isSafeInteger(categoryId) || categoryId < 1 || categoryId > 2147483647
+          || !(await findScopedCategory(event.id, categoryId))) {
+        await chunkedUpload.abortUpload(uploadId, { owner: uploadOwner(req) }).catch(() => {});
+        return res.status(400).json(outOfScopeCategoryError(category_id));
+      }
     }
     const photoCap = photoCapOf(event);
     if (photoCap) {
@@ -1802,6 +1806,7 @@ router.post('/:eventId/chunked-upload/:uploadId/complete', adminAuth, requirePer
 
     // Complete the chunked upload (merge chunks)
     const mergedFile = await chunkedUpload.completeUpload(uploadId, { owner: uploadOwner(req) });
+    mergedDirectory = mergedFile.tempDir;
 
     // Process the merged file as a regular upload
     const fileObj = {
@@ -1816,13 +1821,11 @@ router.post('/:eventId/chunked-upload/:uploadId/complete', adminAuth, requirePer
     // the photo pipeline just because its extension and declared MIME agree.
     const resolvedMimeType = normalizeUploadMimeType(fileObj.originalname, fileObj.mimetype);
     if (!await validateFileContent(fileObj.path, resolvedMimeType)) {
-      await fs.rm(mergedFile.tempDir, { recursive: true, force: true }).catch(() => {});
       return res.status(400).json({ error: `File content does not match declared type: ${fileObj.originalname}` });
     }
     try {
       await validateUploadedFile(fileObj.path, fileObj.originalname);
     } catch (validationError) {
-      await fs.rm(mergedFile.tempDir, { recursive: true, force: true }).catch(() => {});
       return res.status(400).json({ error: `Invalid uploaded file: ${fileObj.originalname}`, code: validationError.code || 'INVALID_FILE' });
     }
 
@@ -1832,15 +1835,8 @@ router.post('/:eventId/chunked-upload/:uploadId/complete', adminAuth, requirePer
       [fileObj],
       mergedFile.eventId,
       'admin',
-      category_id || null
+      categoryId
     );
-
-    // Clean up temp directory
-    try {
-      await fs.rm(mergedFile.tempDir, { recursive: true, force: true });
-    } catch (cleanupErr) {
-      logger.warn('Failed to clean up temp directory:', cleanupErr.message);
-    }
 
     res.json({
       success: true,
@@ -1855,6 +1851,10 @@ router.post('/:eventId/chunked-upload/:uploadId/complete', adminAuth, requirePer
     }
     logger.error('Error completing chunked upload:', error);
     res.status(500).json({ error: error.message || 'Failed to complete upload' });
+  } finally {
+    if (mergedDirectory) await fs.rm(mergedDirectory, { recursive: true, force: true }).catch(error => {
+      logger.warn('Failed to clean up temp directory:', error.message);
+    });
   }
 });
 

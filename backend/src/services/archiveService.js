@@ -101,7 +101,7 @@ async function archiveEvent(event) {
     let photosManifestEntry = null;
     let manifestRows = [];
     try {
-      let manifestQuery = db('photos')
+      const manifestQuery = db('photos')
         .leftJoin('photo_categories', 'photos.category_id', 'photo_categories.id')
         .where('photos.event_id', event.id)
         .select(
@@ -121,11 +121,13 @@ async function archiveEvent(event) {
           'photo_categories.name as category_name',
         );
       if (deliveredPhotoIds) {
-        manifestQuery = deliveredPhotoIds.size
-          ? manifestQuery.whereIn('photos.id', [...deliveredPhotoIds])
-          : manifestQuery.whereRaw('1 = 0');
+        const ids = [...deliveredPhotoIds];
+        for (let i = 0; i < ids.length; i += 400) {
+          manifestRows.push(...await manifestQuery.clone().whereIn('photos.id', ids.slice(i, i + 400)));
+        }
+      } else {
+        manifestRows = await manifestQuery;
       }
-      manifestRows = await manifestQuery;
       if (manifestRows.length > 0) {
         photosManifestEntry = {
           name: 'photos_manifest.json',

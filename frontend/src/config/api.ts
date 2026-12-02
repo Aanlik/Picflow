@@ -158,6 +158,11 @@ api.interceptors.response.use(
       const isAdminRoute = error.config?.url?.includes('/admin') && !error.config?.url?.includes('/public/');
       const currentPath = window.location.pathname;
 
+      if (isAdminRoute && error.response.data?.code === 'SESSION_TIMEOUT') {
+        // AdminLayout owns the logout and redirect for an idle session.
+        return Promise.reject(error);
+      }
+
       if (isAdminRoute) {
         // Only redirect if we're not already on the admin login page.
         // `window.location.href = …` is async — `pathname` doesn't change

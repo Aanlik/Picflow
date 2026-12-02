@@ -133,6 +133,7 @@ async function findReplacementCandidate(eventId, originalFilename, opts = {}) {
  */
 async function replacePhoto(existingPhoto, newFileTempPath, { originalFilename, mimeType, event, downloadSourceKind }) {
   let newKey = null;
+  let thumbnailPath = null;
   let committed = false;
   const categorySlug = existingPhoto.type === 'collage' ? 'collages' : 'individual';
 
@@ -160,7 +161,6 @@ async function replacePhoto(existingPhoto, newFileTempPath, { originalFilename, 
     // the ingest paths (processPhoto / processUploadedPhotos).
     let width = null;
     let height = null;
-    let thumbnailPath = null;
     // Detect/name by the unique stored filename (newFilename), not the
     // client-supplied original, so RAW derivative keys can't collide.
     const proc = await withProcessableImage(newFileTempPath, newFilename);
@@ -315,7 +315,9 @@ async function replacePhoto(existingPhoto, newFileTempPath, { originalFilename, 
       previousFilename: existingPhoto.filename,
     };
   } catch (err) {
-    if (newKey && !committed) await getStorage().delete(newKey).catch(() => {});
+    if (!committed) {
+      for (const key of [newKey, thumbnailPath].filter(Boolean)) await getStorage().delete(key).catch(() => {});
+    }
     logger.error('replacePhoto error', { photoId: existingPhoto.id, error: err.message });
     return { success: false, error: err.message, code: err.code };
   }

@@ -61,6 +61,7 @@ function resolveCurrentDeliveryFolder(deliveryFinalPath, targetVersion) {
 }
 
 const executing = new Map();
+const isTerminalRejection = (status) => [400, 404, 409, 422].includes(status);
 function serialized(key, task) {
   const previous = executing.get(key) || Promise.resolve();
   const current = previous.catch(() => {}).then(task);
@@ -76,7 +77,7 @@ async function flushStage(eventId) {
     const result = await bridgeRequest(`/api/projects/${Number(eventId)}/${intent.stage === 'RESTORE' ? 'restore' : 'stage'}`, {
       method: 'POST', body: intent.stage === 'RESTORE' ? {} : { stage: intent.stage },
     });
-    if ([200, 404].includes(result.status)) {
+    if (result.status === 200 || isTerminalRejection(result.status)) {
       await db('workflow_stage_intents').where({ operation_id: intent.operation_id }).delete();
     } else {
       await db('workflow_stage_intents').where({ operation_id: intent.operation_id }).update({ error: `HTTP ${result.status}` });
@@ -106,6 +107,8 @@ async function flushWithdrawal(intent) {
         }
       }
       await db('workflow_withdrawal_intents').where({ operation_id: intent.operation_id }).delete();
+    } else if (isTerminalRejection(result.status)) {
+      await db('workflow_withdrawal_intents').where({ operation_id: intent.operation_id }).delete();
     } else {
       await db('workflow_withdrawal_intents').where({ operation_id: intent.operation_id }).update({ error: `HTTP ${result.status}` });
     }
@@ -125,7 +128,6 @@ async function withdrawPhotoSelection(eventId, photoId, deleteDelivered) {
   const result = await flushWithdrawal(intent);
   // A durable local receipt survives disconnection from Bridge.
   if (result.status === 503 || result.status === 429 || result.status >= 500) return { configured: true, status: 202, data: { processing: true } };
-  if (result.status >= 400) await db('workflow_withdrawal_intents').where({ operation_id: intent.operation_id }).delete();
   return result;
 }
 

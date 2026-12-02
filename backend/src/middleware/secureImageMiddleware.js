@@ -8,10 +8,12 @@ const { networkLimit } = require('../utils/networkRateCap');
 /**
  * Enhanced secure image middleware with comprehensive protection
  */
+const VIOLATION_WINDOW_MS = 60 * 60 * 1000;
+
 class SecureImageMiddleware {
   constructor() {
-    this.suspiciousIPs = new Set();
-    this.blockedFingerprints = new Set();
+    this.suspiciousIPs = new Map();
+    this.blockedFingerprints = new Map();
     this.rateLimitViolations = new Map();
     this.cleanupTimer = null;
   }
@@ -97,13 +99,13 @@ class SecureImageMiddleware {
     const { photoId } = req.params;
 
     // 1. Check if IP is blocked
-    if (this.suspiciousIPs.has(clientInfo.rateLimitAddress)) {
+    if (this.isBlocked(this.suspiciousIPs, clientInfo.rateLimitAddress)) {
       await this.logSecurityEvent('blocked_ip_access', req, { reason: 'IP on block list' });
       return { passed: false, status: 403, message: 'Access denied' };
     }
 
     // 2. Check if fingerprint is blocked
-    if (this.blockedFingerprints.has(clientInfo.rateLimitFingerprint)) {
+    if (this.isBlocked(this.blockedFingerprints, clientInfo.rateLimitFingerprint)) {
       await this.logSecurityEvent('blocked_fingerprint_access', req, { reason: 'Fingerprint blocked' });
       return { passed: false, status: 403, message: 'Access denied' };
     }
@@ -187,16 +189,15 @@ class SecureImageMiddleware {
       if (!allowed) {
         // Track violations
         const violationKey = `${clientInfo.rateLimitFingerprint}_violations`;
-        const violations = this.rateLimitViolations.get(violationKey) || 0;
-        this.rateLimitViolations.set(violationKey, violations + 1);
+        const violations = this.recordViolation(violationKey);
 
         // Block after multiple violations
-        if (violations >= 5) {
-          this.blockedFingerprints.add(clientInfo.rateLimitFingerprint);
+        if (violations >= 6) {
+          this.blockedFingerprints.set(clientInfo.rateLimitFingerprint, Date.now() + VIOLATION_WINDOW_MS);
           logger.warn('Client fingerprint blocked due to repeated violations', {
             fingerprint: clientInfo.fingerprint,
             rateLimitFingerprint: clientInfo.rateLimitFingerprint,
-            violations: violations + 1
+            violations
           });
         }
 
@@ -204,7 +205,7 @@ class SecureImageMiddleware {
           passed: false,
           window: window.duration / 1000,
           limit: window.limit,
-          violations: violations + 1
+          violations
         };
       }
     }
@@ -360,18 +361,14 @@ class SecureImageMiddleware {
    */
   flagSuspiciousActivity(clientInfo) {
     const key = `suspicious_${clientInfo.rateLimitFingerprint}`;
-    const existing = this.rateLimitViolations.get(key) || 0;
-    
-    this.rateLimitViolations.set(key, existing + 1);
-    
-    // Add to suspicious IPs after multiple flags
-    if (existing >= 3) {
-      this.suspiciousIPs.add(clientInfo.rateLimitAddress);
+    const flags = this.recordViolation(key);
+    if (flags >= 4) {
+      this.suspiciousIPs.set(clientInfo.rateLimitAddress, Date.now() + VIOLATION_WINDOW_MS);
       logger.warn('IP added to suspicious list', {
         ip: clientInfo.ip,
         listKey: clientInfo.rateLimitAddress,
         fingerprint: clientInfo.fingerprint,
-        flags: existing + 1
+        flags
       });
     }
   }
@@ -434,17 +431,31 @@ class SecureImageMiddleware {
     }
   }
 
+  recordViolation(key) {
+    const now = Date.now();
+    const entry = this.rateLimitViolations.get(key);
+    const next = entry?.expiresAt > now
+      ? { ...entry, count: entry.count + 1 }
+      : { count: 1, expiresAt: now + VIOLATION_WINDOW_MS };
+    this.rateLimitViolations.set(key, next);
+    return next.count;
+  }
+
+  isBlocked(list, key) {
+    return (list.get(key) || 0) > Date.now();
+  }
+
   /**
    * Clean up old security data
    */
   cleanup() {
     const now = Date.now();
     
-    // Clear old rate limit violations (older than 1 hour)
-    for (const [key, timestamp] of this.rateLimitViolations.entries()) {
-      if (typeof timestamp === 'number' && now - timestamp > 3600000) {
-        this.rateLimitViolations.delete(key);
-      }
+    for (const [key, entry] of this.rateLimitViolations) {
+      if (entry.expiresAt <= now) this.rateLimitViolations.delete(key);
+    }
+    for (const list of [this.suspiciousIPs, this.blockedFingerprints]) {
+      for (const [key, expiresAt] of list) if (expiresAt <= now) list.delete(key);
     }
 
     // Clean up the secure image service

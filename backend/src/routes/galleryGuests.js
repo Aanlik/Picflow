@@ -3,7 +3,7 @@ const crypto = require('crypto');
 const router = express.Router();
 const { db } = require('../database/db');
 const logger = require('../utils/logger');
-const { verifyGalleryAccess } = require('../middleware/gallery');
+const { verifyGalleryAccess, denySlideshowToken } = require('../middleware/gallery');
 const { resolveGuest, requireGuest, signGuestToken } = require('../middleware/guestAuth');
 const feedbackService = require('../services/feedbackService');
 const { noStoreCache } = require('../middleware/noStoreCache');
@@ -49,7 +49,7 @@ function sanitizeName(value) {
  * that the frontend must send as the x-guest-token header on subsequent
  * feedback requests.
  */
-router.post('/:slug/guest', verifyGalleryAccess, async (req, res) => {
+router.post('/:slug/guest', verifyGalleryAccess, denySlideshowToken, async (req, res) => {
   try {
     const ip = req.ip || req.connection.remoteAddress || 'unknown';
     if (!checkRegistrationRate(ip)) {
@@ -116,7 +116,7 @@ router.post('/:slug/guest', verifyGalleryAccess, async (req, res) => {
  * authentication boundary; the gallery's share/password remains the access
  * control. Never cache this list because identities can be removed.
  */
-router.get('/:slug/guest/roles', noStoreCache, verifyGalleryAccess, async (req, res) => {
+router.get('/:slug/guest/roles', noStoreCache, verifyGalleryAccess, denySlideshowToken, async (req, res) => {
   try {
     const settings = await feedbackService.getEventFeedbackSettings(req.event.id);
     if (!settings.feedback_enabled || settings.identity_mode !== 'guest') {
@@ -138,7 +138,7 @@ router.get('/:slug/guest/roles', noStoreCache, verifyGalleryAccess, async (req, 
  * Body: { guestId }
  * Mints a fresh event-scoped guest token for the selected nickname.
  */
-router.post('/:slug/guest/select', verifyGalleryAccess, async (req, res) => {
+router.post('/:slug/guest/select', verifyGalleryAccess, denySlideshowToken, async (req, res) => {
   try {
     const settings = await feedbackService.getEventFeedbackSettings(req.event.id);
     if (!settings.feedback_enabled || settings.identity_mode !== 'guest') {
@@ -175,7 +175,7 @@ router.post('/:slug/guest/select', verifyGalleryAccess, async (req, res) => {
  * GET /gallery/:slug/guest/me
  * Returns the current guest profile from a valid guest token. 401 otherwise.
  */
-router.get('/:slug/guest/me', verifyGalleryAccess, resolveGuest, requireGuest, async (req, res) => {
+router.get('/:slug/guest/me', verifyGalleryAccess, denySlideshowToken, resolveGuest, requireGuest, async (req, res) => {
   try {
     if (req.guest.eventId !== req.event.id) {
       return res.status(403).json({ error: 'Guest token does not match gallery' });
@@ -209,7 +209,7 @@ router.get('/:slug/guest/me', verifyGalleryAccess, resolveGuest, requireGuest, a
  * "Forget me" — soft-deletes the guest row and anonymizes their feedback so
  * aggregate counts remain stable but personal data is removed.
  */
-router.delete('/:slug/guest/me', verifyGalleryAccess, resolveGuest, requireGuest, async (req, res) => {
+router.delete('/:slug/guest/me', verifyGalleryAccess, denySlideshowToken, resolveGuest, requireGuest, async (req, res) => {
   try {
     if (req.guest.eventId !== req.event.id) {
       return res.status(403).json({ error: 'Guest token does not match gallery' });
@@ -276,7 +276,7 @@ router.delete('/:slug/guest/me', verifyGalleryAccess, resolveGuest, requireGuest
  *
  * Redeems a pre-minted invite token (created by admin). Single use.
  */
-router.post('/:slug/guest/redeem', verifyGalleryAccess, async (req, res) => {
+router.post('/:slug/guest/redeem', verifyGalleryAccess, denySlideshowToken, async (req, res) => {
   try {
     const inviteToken = String(req.body?.inviteToken || '').trim();
     if (!inviteToken) {

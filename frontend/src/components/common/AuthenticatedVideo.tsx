@@ -24,6 +24,7 @@ export const AuthenticatedVideo: React.FC<AuthenticatedVideoProps> = ({
 
   useEffect(() => {
     let aborted = false;
+    const controller = new AbortController();
     const objectUrls: string[] = [];
 
     if (!src) {
@@ -61,6 +62,7 @@ export const AuthenticatedVideo: React.FC<AuthenticatedVideoProps> = ({
 
       const response = await fetch(fullUrl, {
         credentials: 'include',
+        signal: controller.signal,
         headers: Object.keys(headers).length ? headers : undefined,
       });
 
@@ -69,6 +71,7 @@ export const AuthenticatedVideo: React.FC<AuthenticatedVideoProps> = ({
       }
 
       const blob = await response.blob();
+      if (aborted) throw new DOMException('Aborted', 'AbortError');
       const objectUrl = URL.createObjectURL(blob);
       objectUrls.push(objectUrl);
       return objectUrl;
@@ -82,7 +85,7 @@ export const AuthenticatedVideo: React.FC<AuthenticatedVideoProps> = ({
           setError(false);
         }
       } catch {
-        if (fallbackSrc && fallbackSrc !== src) {
+        if (!aborted && fallbackSrc && fallbackSrc !== src) {
           try {
             const fallbackUrl = await fetchWithAuth(fallbackSrc);
             if (!aborted) {
@@ -105,6 +108,7 @@ export const AuthenticatedVideo: React.FC<AuthenticatedVideoProps> = ({
 
     return () => {
       aborted = true;
+      controller.abort();
       objectUrls.forEach((url) => URL.revokeObjectURL(url));
     };
 

@@ -1,3 +1,4 @@
+const { handleAsync } = require('../utils/routeHelpers');
 const express = require('express');
 const { adminAuth } = require('../middleware/auth');
 const { requirePermission } = require('../middleware/permissions');
@@ -134,14 +135,14 @@ router.post('/events/:id/sources/:sourceId/scan', adminAuth, requirePermission('
   }
 });
 
-router.post('/events/:id/sources/:sourceId/deactivate', adminAuth, requirePermission('photos.upload'), requireEventOwnership, async (req, res) => {
+router.post('/events/:id/sources/:sourceId/deactivate', adminAuth, requirePermission('photos.upload'), requireEventOwnership, handleAsync(async (req, res) => {
   const eventId = Number(req.params.id);
   const source = await sources.deactivateSource(eventId, Number(req.params.sourceId));
   if (!source) return res.sendStatus(404);
   const bridgeSync = await syncBoundProjectRawSources(eventId).catch(() => null);
   require('../services/externalMediaWatcher').reconcile().catch(() => {});
   res.json({ source, bridge_sync_warning: bridgeSync?.configured && !bridgeSync.ok && !bridgeSync.skipped });
-});
+}));
 
 // POST /api/admin/events/:id/import-external
 // Body: { external_path: string, recursive?: boolean, map?: { individual?: string, collages?: string } }

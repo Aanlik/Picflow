@@ -351,6 +351,10 @@ case "$RESOLVED_DB_CLIENT" in
     ;;
 esac
 
+# A killed restore can leave the database empty or only partly restored.
+# Finish its rollback before migrations or application workers touch it.
+node scripts/recover-interrupted-restore.js || exit 1
+
 # Run migrations (use safe runner in production). Invoked via node directly —
 # the runtime image no longer ships npm (see Dockerfile: its bundled deps kept
 # tripping CVE scanners while npm itself never runs in production).

@@ -445,6 +445,8 @@ class DownloadZipService {
    * Deletes the file, clears DB, debounces regeneration.
    */
   invalidate(eventId) {
+    eventId = Number(eventId);
+    if (this.stopped || this.deletingEvents.has(eventId)) return;
     // Bump version to signal any in-flight build is stale
     this.versions.set(eventId, (this.versions.get(eventId) || 0) + 1);
 

@@ -1,4 +1,5 @@
 """Explicit, operator-confirmed repairs. Never deletes or renames source files."""
+import asyncio
 import json
 from pathlib import Path
 from sqlalchemy import select
@@ -39,11 +40,11 @@ async def recover(engine, event_id, photo_id, payload=None):
         if payload is None:
             # Missing-photo cleanup only needs the authoritative remote list,
             # not readable camera/final mounts or a full directory scan.
-            raw_index, _ = index_source_roots(cfg.raw_dirs, RAW_EXTENSIONS, DELIVERY_ROOT_DIRECTORIES) if current else ({}, [])
-            final_index = index_files(cfg.final, FINAL_EXTENSIONS) if current else {}
+            raw_index, _ = await asyncio.to_thread(index_source_roots, cfg.raw_dirs, RAW_EXTENSIONS, DELIVERY_ROOT_DIRECTORIES) if current else ({}, [])
+            final_index = await asyncio.to_thread(index_files, cfg.final, FINAL_EXTENSIONS) if current else {}
             return {'remote_present': current is not None, 'source_filename': source,
                     'previous_source': normalize_filename(photo.source_filename), 'next_version': version,
-                    'raw_candidates': sorted(str(p.relative_to(cfg.raw_root.resolve())) for p in raw_index.get(stem_key(source), [])),
+                    'raw_candidates': sorted(str(p.relative_to(engine.config.raw_root.resolve())) for p in raw_index.get(stem_key(source), [])),
                     'final_candidates': sorted(str(p.relative_to(cfg.final)) for p in final_index.get(stem_key(photo.work_filename or source), [])
                                                if p.parent == cfg.final or p.parent == cfg.final / f'V{version}'),
                     'raw_override': photo.raw_override, 'work_filename': photo.work_filename,
@@ -67,7 +68,7 @@ async def recover(engine, event_id, photo_id, payload=None):
         elif payload.get('action') == 'rebind':
             if current is None or payload.get('confirm') is not True:
                 raise ValueError('需要确认当前照片及关联文件')
-            source = current.get('source_filename')
+            source = normalize_filename(current.get('source_filename') or "")
             safe_name(source)
             is_upload = bool(photo.upload_source_key or photo.upload_snapshot_path)
             if is_upload:
@@ -76,7 +77,7 @@ async def recover(engine, event_id, photo_id, payload=None):
                 if normalize_filename(photo.source_filename) != normalize_filename(source):
                     raise ValueError('用户上传源文件已变化，请先核对上传源文件')
             else:
-                raw_path = resolve_raw_override(cfg.raw_root, cfg.raw_dirs, cfg.raw, payload.get('raw_relative'))
+                raw_path = resolve_raw_override(engine.config.raw_root, cfg.raw_dirs, cfg.raw, payload.get('raw_relative'))
                 others = list(s.scalars(select(Photo).where(Photo.project_id == project.id, Photo.id != photo.id)))
                 already_used = False
                 for row in others:
@@ -85,7 +86,7 @@ async def recover(engine, event_id, photo_id, payload=None):
                         break
                     if row.raw_override:
                         try:
-                            other_override = resolve_raw_override(cfg.raw_root, cfg.raw_dirs, cfg.raw, row.raw_override)
+                            other_override = resolve_raw_override(engine.config.raw_root, cfg.raw_dirs, cfg.raw, row.raw_override)
                         except ValueError:
                             continue
                         if other_override.resolve() == raw_path.resolve():
@@ -103,7 +104,7 @@ async def recover(engine, event_id, photo_id, payload=None):
                     photo.raw_hash = None
                     photo.materialized_hash = None
                 photo.source_filename = source
-                photo.raw_override = raw_path.relative_to(cfg.raw_root.resolve()).as_posix()
+                photo.raw_override = raw_path.relative_to(engine.config.raw_root.resolve()).as_posix()
                 photo.mapped_source = source
             if payload.get('final_relative'):
                 final = relative_file(cfg.final, payload['final_relative'], FINAL_EXTENSIONS)

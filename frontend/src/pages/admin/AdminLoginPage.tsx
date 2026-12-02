@@ -59,8 +59,12 @@ export const AdminLoginPage: React.FC = () => {
     } catch (err: any) {
       if (err.code === 'ERR_NETWORK' || err.code === 'ERR_CONNECTION_RESET') {
         try {
-          const session = await api.get<{ valid: boolean; type: string }>('/auth/session');
-          if (session.data?.valid && session.data.type === 'admin') { setLoginSuccess(true); return; }
+          const session = await api.get<{ valid: boolean; type: string; adminUser?: Parameters<typeof login>[1] }>('/auth/session');
+          if (session.data?.valid && session.data.type === 'admin' && session.data.adminUser) {
+            login('', session.data.adminUser);
+            setLoginSuccess(true);
+            return;
+          }
         } catch { /* Surface the original connection error. */ }
         toast.error(t('adminLogin.networkError'));
       } else if (err.response?.status === 429 || err.response?.status === 423) {

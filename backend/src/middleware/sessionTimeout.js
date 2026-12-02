@@ -22,7 +22,7 @@ const CACHE_DURATION = 30 * 60 * 1000; // 30 minutes - reduced DB queries
 const cleanupTimer = setInterval(() => {
   const now = Date.now();
   for (const [token, lastActivity] of sessions.entries()) {
-    if (now - lastActivity > DEFAULT_SESSION_TIMEOUT) {
+    if (now - lastActivity > (cachedTimeout || DEFAULT_SESSION_TIMEOUT)) {
       sessions.delete(token);
     }
   }
@@ -199,7 +199,7 @@ function getActiveSessions() {
   let active = 0;
   
   for (const lastActivity of sessions.values()) {
-    if (now - lastActivity <= DEFAULT_SESSION_TIMEOUT) {
+    if (now - lastActivity <= (cachedTimeout || DEFAULT_SESSION_TIMEOUT)) {
       active++;
     }
   }

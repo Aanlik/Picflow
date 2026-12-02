@@ -249,7 +249,8 @@ async function importExternalFolder({
   };
 
   const heartbeatTimer = setInterval(() => {
-    jobState.heartbeat(jobName, token).then((ok) => { if (!ok) lost = true; });
+    jobState.heartbeat(jobName, token).then((ok) => { if (!ok) lost = true; })
+      .catch(error => logger.warn('Could not renew external scan claim', { sourceId: source.id, error: error.message }));
     if (automatic) {
       stillEligible().then((ok) => { if (!ok) lost = true; }).catch(() => {});
     }
@@ -370,6 +371,7 @@ async function importExternalFolder({
     }
 
     let imported = 0;
+    let failedFiles = 0;
     let thumbnailsGenerated = 0;
     let thumbnailsFailed = 0;
 
@@ -560,12 +562,14 @@ async function importExternalFolder({
           await db('external_import_exclusions').where({ event_id: eventId, external_relpath: relFromRoot }).delete();
         }
       } catch (e) {
+        failedFiles++;
         skipped++;
+        if (failedFiles <= 5) logger.warn('Could not import external file', { sourceId: source.id, relativePath: f.rel, error: e.message });
       }
     }
 
     const result = {
-      imported, skipped, deferred, excluded, thumbnailsGenerated, thumbnailsFailed,
+      imported, skipped, deferred, excluded, thumbnailsGenerated, thumbnailsFailed, failedFiles,
       truncated: walkBudget.truncated, capReached,
     };
 
@@ -582,23 +586,23 @@ async function importExternalFolder({
       );
     }
 
-    if (!superseded) await jobState.release(jobName, token, result);
-    await materialSources.setScanState(source.id, {
-      status: source.watch_enabled ? 'watching' : 'ready',
-      error: null,
-      scannedAt: new Date().toISOString(),
-    });
+    if (!superseded && await jobState.heartbeat(jobName, token)) {
+      await materialSources.setScanState(source.id, {
+        status: source.watch_enabled ? 'watching' : 'ready',
+        error: failedFiles ? `有 ${failedFiles} 个文件导入失败，请查看日志` : null,
+        scannedAt: new Date().toISOString(),
+      });
+    }
+    await jobState.release(jobName, token, superseded ? null : result);
     return result;
   } catch (error) {
-    await materialSources.setScanState(source.id, {
-      status: 'error',
-      error: String(error.message || 'Scan failed').slice(0, 2000),
-    }).catch(() => {});
-    // Release without a result so the last real outcome is kept, and in the
-    // catch rather than a finally so a run that lost its claim does not clear
-    // the new owner's flag — release() is token-scoped and refuses that anyway,
-    // but there is no reason to make the call.
-    await jobState.release(jobName, token, null);
+    if (!lost && await jobState.heartbeat(jobName, token).catch(() => false)) {
+      await materialSources.setScanState(source.id, {
+        status: 'error',
+        error: String(error.message || 'Scan failed').slice(0, 2000),
+      }).catch(() => {});
+    }
+    await jobState.release(jobName, token, null).catch(() => {});
     throw error;
   } finally {
     clearInterval(heartbeatTimer);

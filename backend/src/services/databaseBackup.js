@@ -400,7 +400,7 @@ class DatabaseBackupService {
   /**
    * Create PostgreSQL backup with proper escaping
    */
-  async createPostgreSQLBackup(outputPath, options = {}) {
+  async createPostgreSQLBackup(outputPath) {
     const { host, port, user, password, database } = knexConfig.connection;
 
     // Set PGPASSWORD environment variable for security
@@ -432,11 +432,6 @@ class DatabaseBackupService {
     // this code into the user-facing "Run Backup Now" path; prior
     // callers (scheduled cron, dedicated admin DB-backup page) hit
     // the same failure but on installs that had never exercised them.
-
-    // Add compression if not doing it separately
-    if (options.compress && !options.separateCompression) {
-      pgDumpOptions.push('--compress=6');
-    }
 
     const pgDumpArgs = [
       ...pgDumpOptions,
@@ -608,7 +603,7 @@ class DatabaseBackupService {
       if (this.dbType === 'sqlite') {
         await this.createSQLiteBackup(sqlFile, options);
       } else {
-        await this.createPostgreSQLBackup(sqlFile, options);
+        await this.createPostgreSQLBackup(sqlFile);
       }
 
       // Validate the uncompressed database artifact before any encoding layer

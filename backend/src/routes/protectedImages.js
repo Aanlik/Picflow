@@ -204,7 +204,8 @@ router.get('/:slug/photo/:photoId/view', verifyGalleryAccess, blockHiddenGallery
 router.post('/:slug/photo/:photoId/generate-secure-token', verifyGalleryAccess, blockHiddenGallery, async (req, res) => {
   try {
     const { photoId } = req.params;
-    const { protectionLevel = 'standard', expiresIn = 300 } = req.body;
+    const protectionLevel = req.event.protection_level || 'standard';
+    const expiresIn = protectionLevel === 'maximum' ? 180 : 300;
     
     // Verify photo belongs to this event
     const photo = await db('photos')
@@ -239,6 +240,7 @@ router.post('/:slug/photo/:photoId/generate-secure-token', verifyGalleryAccess, 
       maxUses: protectionLevel === 'maximum' ? 1 : 3,
       clientFingerprint,
       protectionLevel,
+      revealBypass: bypassesReveal(req),
       clientBypass: canSeeHiddenPhotos(req.accessLevel)
     });
     

@@ -21,4 +21,6 @@ fi
 mkdir -p /bridge-data
 [ -e /bridge-data/projects.json ] || cp /config/projects.json /bridge-data/projects.json
 chown -R "${BRIDGE_UID:-1001}:${BRIDGE_GID:-1001}" /bridge-data
+PICPEAK_BRIDGE_SECRET="$(node -p 'require("node:crypto").randomBytes(32).toString("hex")')"
+export PICPEAK_BRIDGE_SECRET
 exec supervisord -c /opt/integrated/supervisord.conf

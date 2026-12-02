@@ -1,3 +1,4 @@
+const { handleAsync } = require('../utils/routeHelpers');
 // Picflow admin proxy for the private Bridge workflow API. The browser only
 // talks to Picflow; Bridge listens on container-local loopback.
 const express = require('express');
@@ -86,7 +87,7 @@ function materialSubdirectory(event) {
   }
 }
 
-router.get('/summary', async (req, res) => {
+router.get('/summary', handleAsync(async (req, res) => {
   const result = await bridgeRequest('/api/projects');
   if (!result.configured) return res.json({ configured: false, error: bridgeFailure(result), projects: [] });
   if (result.status !== 200) return res.status(503).json(bridgeFailure(result));
@@ -106,9 +107,9 @@ router.get('/summary', async (req, res) => {
     return project ? [{ ...project, name: event.event_name || project.name }] : [];
   });
   res.json({ configured: true, projects });
-});
+}));
 
-router.get('/:eventId', (req, res, next) => parseId(req.params.eventId) ? next() : res.sendStatus(400), requireEventOwnership, async (req, res) => {
+router.get('/:eventId', (req, res, next) => parseId(req.params.eventId) ? next() : res.sendStatus(400), requireEventOwnership, handleAsync(async (req, res) => {
   const event = await db('events').where({ id: Number(req.params.eventId) }).first();
   if (!event) return res.sendStatus(404);
   const projectArchived = parseBooleanInput(event.is_archived, false) || parseBooleanInput(event.is_archiving, false);
@@ -156,9 +157,9 @@ router.get('/:eventId', (req, res, next) => parseId(req.params.eventId) ? next()
     }))
     : result.data?.photos;
   res.json({ ...result.data, photos, configured: true, project_archived: projectArchived });
-});
+}));
 
-router.get('/:eventId/requests', (req, res, next) => parseId(req.params.eventId) ? next() : res.sendStatus(400), requireEventOwnership, async (req, res) => {
+router.get('/:eventId/requests', (req, res, next) => parseId(req.params.eventId) ? next() : res.sendStatus(400), requireEventOwnership, handleAsync(async (req, res) => {
   try {
     const eventId = Number(req.params.eventId);
     const rows = await db('photo_retouch_requests as r')
@@ -170,9 +171,9 @@ router.get('/:eventId/requests', (req, res, next) => parseId(req.params.eventId)
   } catch {
     res.status(500).json({ error: '无法读取客户精修需求' });
   }
-});
+}));
 
-router.post('/:eventId/auto-bind', requirePermission('events.edit'), (req, res, next) => parseId(req.params.eventId) ? next() : res.sendStatus(400), requireEventOwnership, async (req, res) => {
+router.post('/:eventId/auto-bind', requirePermission('events.edit'), (req, res, next) => parseId(req.params.eventId) ? next() : res.sendStatus(400), requireEventOwnership, handleAsync(async (req, res) => {
   if (await rejectArchivedEvent(req, res)) return;
   const eventId = Number(req.params.eventId);
   const event = await db('events').where({ id: eventId }).first();
@@ -221,9 +222,9 @@ router.post('/:eventId/auto-bind', requirePermission('events.edit'), (req, res, 
   const detail = await getProjectDetail(eventId);
   if (detail.status !== 200) return res.status(503).json({ error: '项目已创建，但暂时无法读取同步状态' });
   res.status(201).json({ ...detail.data, configured: true });
-});
+}));
 
-router.post('/:eventId/stage', requirePermission('events.edit'), (req, res, next) => parseId(req.params.eventId) ? next() : res.sendStatus(400), requireEventOwnership, async (req, res) => {
+router.post('/:eventId/stage', requirePermission('events.edit'), (req, res, next) => parseId(req.params.eventId) ? next() : res.sendStatus(400), requireEventOwnership, handleAsync(async (req, res) => {
   if (!['SELECTING', 'EDITING', 'DELIVERED', 'ARCHIVED'].includes(req.body?.stage)) return res.status(400).json({ error: '无效的项目阶段' });
   const event = await db('events').where({ id: Number(req.params.eventId) }).first();
   if (!event) return res.sendStatus(404);
@@ -233,14 +234,14 @@ router.post('/:eventId/stage', requirePermission('events.edit'), (req, res, next
   const result = await setWorkflowStage(Number(req.params.eventId), req.body.stage);
   if (result.status !== 200) return res.status(result.status === 400 ? 400 : 503).json({ error: '无法更新项目阶段' });
   res.json(result.data);
-});
+}));
 
-router.post('/:eventId/sync', requirePermission('events.edit'), (req, res, next) => parseId(req.params.eventId) ? next() : res.sendStatus(400), requireEventOwnership, async (req, res) => {
+router.post('/:eventId/sync', requirePermission('events.edit'), (req, res, next) => parseId(req.params.eventId) ? next() : res.sendStatus(400), requireEventOwnership, handleAsync(async (req, res) => {
   if (await rejectArchivedEvent(req, res)) return;
   const result = await bridgeRequest(`/api/projects/${Number(req.params.eventId)}/sync`, { method: 'POST', body: {} });
   if (result.status !== 200) return res.status(503).json({ error: '无法立即同步项目' });
   res.json(result.data);
-});
+}));
 
 // Recovery is owned by the same project editor as sync; Bridge validates
 // current remote presence and confines all chosen files to this project.
@@ -248,7 +249,7 @@ for (const method of ['get', 'post']) {
   router[method]('/:eventId/photos/:photoId/recovery', requirePermission('events.edit'), (req, res, next) => {
     if (parseId(req.params.eventId) && parseId(req.params.photoId)) return next();
     return res.sendStatus(400);
-  }, requireEventOwnership, async (req, res) => {
+  }, requireEventOwnership, handleAsync(async (req, res) => {
     if (await rejectArchivedEvent(req, res)) return;
     const result = await bridgeRequest(`/api/projects/${Number(req.params.eventId)}/photos/${Number(req.params.photoId)}/recovery`, {
       method: method.toUpperCase(), ...(method === 'post' ? { body: req.body } : {}),
@@ -259,17 +260,17 @@ for (const method of ['get', 'post']) {
         .json({ error: typeof detail === 'string' ? detail : '无法处理照片映射，请检查精修服务连接' });
     }
     return res.json(result.data);
-  });
+  }));
 }
 
-router.post('/:eventId/rescan', requirePermission('events.edit'), (req, res, next) => parseId(req.params.eventId) ? next() : res.sendStatus(400), requireEventOwnership, async (req, res) => {
+router.post('/:eventId/rescan', requirePermission('events.edit'), (req, res, next) => parseId(req.params.eventId) ? next() : res.sendStatus(400), requireEventOwnership, handleAsync(async (req, res) => {
   if (await rejectArchivedEvent(req, res)) return;
   const result = await bridgeRequest(`/api/projects/${Number(req.params.eventId)}/rescan`, { method: 'POST', body: {} });
   if (result.status !== 200) return res.status(503).json({ error: '无法重新扫描项目目录' });
   res.json(result.data);
-});
+}));
 
-router.post('/:eventId/retry', requirePermission('events.edit'), (req, res, next) => parseId(req.params.eventId) ? next() : res.sendStatus(400), requireEventOwnership, async (req, res) => {
+router.post('/:eventId/retry', requirePermission('events.edit'), (req, res, next) => parseId(req.params.eventId) ? next() : res.sendStatus(400), requireEventOwnership, handleAsync(async (req, res) => {
   if (await rejectArchivedEvent(req, res)) return;
   const result = await bridgeRequest(`/api/projects/${Number(req.params.eventId)}/retry`, {
     method: 'POST', body: { confirm_unknown: req.body?.confirm_unknown === true },
@@ -277,12 +278,12 @@ router.post('/:eventId/retry', requirePermission('events.edit'), (req, res, next
   if (result.status === 409) return res.status(409).json(result.data?.detail || result.data || { code: 'UNKNOWN_CONFIRMATION_REQUIRED' });
   if (result.status !== 200) return res.status(503).json({ error: '无法重试失败任务' });
   res.json(result.data);
-});
+}));
 
 router.patch('/:eventId/requests/:requestId', requirePermission('events.edit'), (req, res, next) => {
   if (parseId(req.params.eventId) && parseId(req.params.requestId)) return next();
   return res.sendStatus(400);
-}, requireEventOwnership, async (req, res) => {
+}, requireEventOwnership, handleAsync(async (req, res) => {
   const allowed = ['open', 'in_progress', 'waiting_customer', 'completed', 'closed', 'cancelled'];
   const status = req.body?.status;
   const reply = typeof req.body?.photographer_reply === 'string' ? req.body.photographer_reply.trim().slice(0, 1000) : '';
@@ -306,6 +307,6 @@ router.patch('/:eventId/requests/:requestId', requirePermission('events.edit'), 
   await logActivity('photo_retouch_request_updated', { request_id: id, status }, eventId, { type: 'admin', id: req.admin.id, name: req.admin.username || 'admin' });
   const updated = await db('photo_retouch_requests').where({ id }).first();
   res.json({ request: (await withCurrentDeliveryFolders(eventId, [updated]))[0] });
-});
+}));
 
 module.exports = router;

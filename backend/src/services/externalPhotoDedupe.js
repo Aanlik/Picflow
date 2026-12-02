@@ -199,10 +199,11 @@ async function deleteDuplicatePhotos(knex, doomedToSurvivor) {
   // which may be S3.
   if (await knex.schema.hasColumn('events', 'download_zip_path')) {
     const affected = [...new Set([...doomedToSurvivor.values()])];
-    const eventIds = affected.length
-      ? (await knex('photos').whereIn('id', affected).distinct('event_id')).map((r) => r.event_id)
-      : [];
-    for (const ids of chunked(eventIds)) {
+    const eventIds = new Set();
+    for (const ids of chunked(affected)) {
+      for (const row of await knex('photos').whereIn('id', ids).distinct('event_id')) eventIds.add(row.event_id);
+    }
+    for (const ids of chunked([...eventIds])) {
       await knex('events').whereIn('id', ids).update({
         download_zip_path: null,
         download_zip_generated_at: null,

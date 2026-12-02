@@ -8,7 +8,9 @@ const fs = require('fs').promises;
 const path = require('path');
 const logger = require('../utils/logger');
 const { buildShareLinkVariants } = require('./shareLinkService');
+const { resolvePhotoStorageKey } = require('./photoResolver');
 const { getStorage } = require('./storage');
+const { sanitizeFilename } = require('../utils/filenameSanitizer');
 const { parseDateOnly } = require('../utils/dateOnly');
 
 /**
@@ -32,14 +34,6 @@ async function forEachBounded(items, limit, fn) {
   };
   await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
   if (failure) throw failure;
-}
-
-/** A missing source, on either backend: ENOENT locally, NoSuchKey/404 on S3. */
-function isNotFound(err) {
-  return err.code === 'ENOENT'
-    || err.name === 'NoSuchKey'
-    || err.name === 'NotFound'
-    || err.$metadata?.httpStatusCode === 404;
 }
 
 class EventRenameService {
@@ -163,7 +157,7 @@ class EventRenameService {
     } catch (error) {
       if (error.code === 'ENOENT') {
         logger.warn('Event folder not found, skipping rename', { oldSlug });
-        return true; // Not a fatal error if folder doesn't exist
+        return false; // A reference-only project may have no managed directory.
       }
       throw error;
     }
@@ -233,89 +227,60 @@ class EventRenameService {
     return removed;
   }
 
-  /**
-   * Rename individual photo files to match new event name
-   * @param {number} eventId - Event ID
-   * @param {string} oldEventName - Old event name
-   * @param {string} newEventName - New event name
-   * @param {string} newSlug - New slug for path updates
-   * @param {object} [trx] - Knex transaction; the rows are read and written
-   *   through it so a failed rename rolls them back with the event. On SQLite
-   *   this is not optional: the pool holds one connection and the open
-   *   transaction owns it, so a query through `db` here waited out the
-   *   60s acquire timeout and every rename failed.
-   * @returns {Promise<number>} Number of files renamed
-   */
-  async renamePhotoFiles(eventId, oldEventName, newEventName, oldSlug, newSlug, trx = db) {
+  async renamePhotoFiles(event, newEventName, newSlug, trx, progress) {
+    const photos = await trx('photos').where({ event_id: event.id });
     const storage = getStorage();
-    const photos = await trx('photos').where({ event_id: eventId });
-    let renamedCount = 0;
+    const oldPrefix = `events/active/${event.slug}/`;
+    const newPrefix = `events/active/${newSlug}/`;
+    const prefixes = [
+      [sanitizeFilename(event.event_name, 30), sanitizeFilename(newEventName, 30)],
+      [event.event_name.replace(/[^a-zA-Z0-9]/g, '_'), newEventName.replace(/[^a-zA-Z0-9]/g, '_')],
+    ];
 
-    // Process event name for filenames
-    const oldNamePrefix = oldEventName.replace(/[^a-zA-Z0-9]/g, '_');
-    const newNamePrefix = newEventName.replace(/[^a-zA-Z0-9]/g, '_');
-
-    for (const photo of photos) {
-      try {
-        const oldFilename = photo.filename;
-        let newFilename = oldFilename;
-
-        // Replace event name prefix if present
-        if (oldFilename.startsWith(oldNamePrefix)) {
-          newFilename = oldFilename.replace(oldNamePrefix, newNamePrefix);
-        }
-
-        // Update path with new slug
-        const newPath = photo.path.replace(oldSlug, newSlug);
-        const newThumbnailPath = photo.thumbnail_path ?
-          photo.thumbnail_path.replace(oldSlug, newSlug) : null;
-
-        // Rename physical file if filename changed. Through the storage
-        // backend, not `fs`: on S3 there is no local file to rename (#1694).
-        if (newFilename !== oldFilename) {
-          const subfolder = photo.type === 'collage' ? 'collages' : 'individual';
-          const oldKey = path.posix.join('events/active', newSlug, subfolder, oldFilename);
-          const newKey = path.posix.join('events/active', newSlug, subfolder, newFilename);
-
-          try {
-            await storage.rename(oldKey, newKey);
-          } catch (error) {
-            if (!isNotFound(error)) {
-              logger.warn('Could not rename photo file', { oldFilename, error: error.message });
-            }
-          }
-
-          // Responsive tiers (#1095 / #492) are keyed off the basename, so the
-          // update below is the point past which the old keys can no longer be
-          // derived — a later delete or archive would compute the new ones and
-          // leave these in storage forever. Dropped rather than renamed: they
-          // are a pure cache and the next request regenerates.
-          //
-          // Inside this branch, not the loop body: only a filename change moves
-          // the key. Sweeping unconditionally would fire four storage deletes
-          // per photo on every rename, which is 20k calls against S3 for a
-          // 5,000-photo event that merely had its slug adjusted.
-          const imageProcessor = require('./imageProcessor');
-          await imageProcessor.deleteThumbnailTiers(photo);
-          await imageProcessor.deletePreviewTiers(photo);
-        }
-
-        // Update database record
-        await trx('photos')
-          .where({ id: photo.id })
-          .update({
-            filename: newFilename,
-            path: newPath,
-            thumbnail_path: newThumbnailPath
-          });
-
-        renamedCount++;
-      } catch (error) {
-        logger.error('Error renaming photo', { photoId: photo.id, error: error.message });
-      }
+    function movePath(value) {
+      if (!value) return value;
+      if (value.startsWith(oldPrefix)) return newPrefix + value.slice(oldPrefix.length);
+      const prefix = `${event.slug}/`;
+      return value.startsWith(prefix) ? `${newSlug}/${value.slice(prefix.length)}` : value;
     }
 
-    return renamedCount;
+    for (const photo of photos) {
+      const key = resolvePhotoStorageKey(event, photo);
+      if (!key || !key.startsWith(oldPrefix)) continue;
+
+      const movedKey = newPrefix + key.slice(oldPrefix.length);
+      const oldFilename = photo.filename;
+      let filename = oldFilename;
+      let storedPath = movePath(photo.path.replace(/\\/g, '/').replace(/^\/+/, ''));
+      const prefix = prefixes.find(([oldName]) => oldName && oldFilename.startsWith(`${oldName}_`));
+      if (prefix && path.posix.basename(key) === oldFilename) {
+        const candidate = prefix[1] + oldFilename.slice(prefix[0].length);
+        if (candidate !== oldFilename) {
+          const destination = path.posix.join(path.posix.dirname(movedKey), candidate);
+          if (await storage.exists(destination)) throw new Error('Target photo already exists');
+          if (progress.moved) {
+            // Keep the original and prefix copy until SQL commits.
+            await storage.copy(movedKey, destination);
+            progress.moved.copiedKeys.push(destination);
+            progress.redundantKeys.push(movedKey);
+          } else {
+            await storage.rename(movedKey, destination);
+            progress.renamedFiles.push({ from: movedKey, to: destination });
+          }
+          filename = candidate;
+          storedPath = path.posix.join(path.posix.dirname(storedPath), filename);
+          progress.staleRenditions.push(photo);
+        }
+      }
+
+      await trx('photos').where({ id: photo.id }).update({
+        filename,
+        path: storedPath,
+        thumbnail_path: movePath(photo.thumbnail_path),
+        preview_path: movePath(photo.preview_path),
+      });
+    }
+    return progress.staleRenditions.length;
   }
 
   /**
@@ -385,6 +350,13 @@ class EventRenameService {
    */
   async rollbackRename(backupData) {
     try {
+      for (const { from, to } of [...backupData.renamedFiles].reverse()) {
+        try {
+          await getStorage().rename(to, from);
+        } catch (error) {
+          logger.error('Failed to restore photo filename', { from, to, error: error.message });
+        }
+      }
       if (backupData.moved && backupData.moved.copiedKeys.length > 0) {
         // The sources were never deleted, so the event is still readable at
         // its old keys; only the copies have to go, or the next attempt is
@@ -417,7 +389,7 @@ class EventRenameService {
    * @returns {Promise<{success: boolean, data?: object, error?: string}>}
    */
   async renameEvent(eventId, newEventName, adminUser = null) {
-    const backupData = {};
+    const backupData = { renamedFiles: [], redundantKeys: [], staleRenditions: [] };
 
     try {
       // 1. Validate
@@ -454,12 +426,11 @@ class EventRenameService {
           backupData.moved = { sourceKeys: [], copiedKeys: [] };
           await this.moveEventObjects(oldSlug, newSlug, backupData.moved);
         } else if (oldSlug !== newSlug) {
-          await this.renameEventFolder(oldSlug, newSlug);
-          backupData.folderRenamed = true;
+          backupData.folderRenamed = await this.renameEventFolder(oldSlug, newSlug);
         }
 
         // 5. Rename photo files and update paths
-        const filesRenamed = oldSlug === newSlug ? 0 : await this.renamePhotoFiles(eventId, oldName, newEventName.trim(), oldSlug, newSlug, trx);
+        const filesRenamed = oldSlug === newSlug ? 0 : await this.renamePhotoFiles(event, newEventName.trim(), newSlug, trx, backupData);
 
         // 6. Update database records
         await this.updateDatabaseRecords(trx, eventId, oldSlug, newSlug, newEventName.trim(), shareLinkToStore);
@@ -490,8 +461,20 @@ class EventRenameService {
         // orphaned source object is recoverable noise, a rolled-back rename
         // with its objects already gone is not.
         if (backupData.moved && backupData.moved.sourceKeys.length > 0) {
-          const removed = await this.deleteObjects(backupData.moved.sourceKeys, { oldSlug });
+          const removed = await this.deleteObjects([...backupData.moved.sourceKeys, ...backupData.redundantKeys], { oldSlug })
+            .catch(error => { logger.warn('Could not remove previous project keys', { eventId, error: error.message }); return 0; });
           logger.info('Event objects moved', { oldSlug, newSlug, removed, total: backupData.moved.sourceKeys.length });
+        }
+
+        if (backupData.staleRenditions.length) {
+          try {
+            const { deleteThumbnailTiers, deletePreviewTiers } = require('./imageProcessor');
+            for (const photo of backupData.staleRenditions) {
+              await Promise.all([deleteThumbnailTiers(photo), deletePreviewTiers(photo)]);
+            }
+          } catch (error) {
+            logger.warn('Could not remove old photo renditions', { eventId, error: error.message });
+          }
         }
 
         return {

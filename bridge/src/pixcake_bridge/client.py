@@ -1,5 +1,6 @@
 import asyncio
 import mimetypes
+import os
 from pathlib import Path
 
 import httpx
@@ -18,7 +19,8 @@ class ApiError(Exception):
 
 class Picflow:
     def __init__(self, url: str, transport=None, cookies=None):
-        headers = {"X-PicPeak-Integrated-Bridge": "1"}
+        secret = os.environ.get("PICPEAK_BRIDGE_SECRET")
+        headers = {"X-PicPeak-Integrated-Bridge": secret} if secret else {}
         self.http = httpx.AsyncClient(
             base_url=url.rstrip("/") + "/api/internal/bridge/",
             headers=headers,

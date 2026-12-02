@@ -26,7 +26,9 @@ export const PermissionGate: React.FC<PermissionGateProps> = ({
   fallback = null,
   children,
 }) => {
-  const { hasPermission, hasAnyPermission, hasAllPermissions, isSuperAdmin } = usePermissions();
+  const { hasPermission, hasAnyPermission, hasAllPermissions, isSuperAdmin, isLoading } = usePermissions();
+
+  if (isLoading && (permission || permissions?.length)) return null;
 
   // Super admin bypasses all permission checks
   if (isSuperAdmin) {

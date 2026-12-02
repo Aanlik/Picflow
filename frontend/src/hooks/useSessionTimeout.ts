@@ -1,10 +1,13 @@
-import { useEffect, useCallback } from 'react';
+import { useEffect, useCallback, useRef } from 'react';
 import { api } from '../config/api';
 
 // Hook to handle session timeout
 export const useSessionTimeout = () => {
+  const redirecting = useRef(false);
   const handleSessionTimeout = useCallback((error: any) => {
     if (error?.response?.data?.code === 'SESSION_TIMEOUT') {
+      if (redirecting.current) return true;
+      redirecting.current = true;
       // Defense-in-depth for the redirect-loop bug class (issue #350):
       // the previous implementation called the AdminAuthContext logout()
       // (which dispatches POST /auth/logout fire-and-forget AND has its

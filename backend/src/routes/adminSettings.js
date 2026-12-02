@@ -84,7 +84,7 @@ const stripReservedSettingKeys = (settings) => {
 //                                 restore_allow_force and
 //                                 restore_require_pre_backup gate restore-start)
 const DEDICATED_ROUTE_KEY_PREFIXES = [
-  'backup_', 'database_backup_', 'rate_limit_', 'max_image_requests_', 'restore_', 'ledger_',
+  'backup_', 'database_backup_', 'rate_limit_', 'max_image_requests_', 'restore_', 'ledger_', 'object_storage_',
 ];
 const isDedicatedRouteOwnedKey = (key) => DEDICATED_ROUTE_KEY_PREFIXES.some((prefix) => key.startsWith(prefix));
 // 400 (naming the keys) when a generic write carries route-owned keys, rather
@@ -289,6 +289,8 @@ router.get('/', adminAuth, requirePermission('settings.view'), async (req, res) 
     // Reserved bootstrap keys are NEVER readable through generic settings
     // reads; these are owned by the first-run setup flow.
     stripReservedSettingKeys(settingsObject);
+    delete settingsObject.object_storage_access_key_id;
+    delete settingsObject.object_storage_secret_key_encrypted;
 
     // Surface whether FRONTEND_URL pins the public origin (#705). The env var
     // OVERRIDES general_site_url, so without this the General tab would offer
@@ -565,6 +567,8 @@ router.get('/:type', adminAuth, (req, res, next) => {
 
     // Reserved bootstrap keys are not exposed through generic settings reads.
     stripReservedSettingKeys(settingsObject);
+    delete settingsObject.object_storage_access_key_id;
+    delete settingsObject.object_storage_secret_key_encrypted;
 
     // Same derived read-only fields as GET / (#705) — the General tab reads
     // through this typed route, so the env-pinned hint must be here too.

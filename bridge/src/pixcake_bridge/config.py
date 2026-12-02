@@ -171,7 +171,7 @@ class Config:
             except OSError:
                 is_event_legacy = False
 
-            if is_event_legacy:
+            if is_event_legacy and project.event_id in self.project_delivery_mounts:
                 target = root
             else:
                 try:

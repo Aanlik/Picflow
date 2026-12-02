@@ -24,7 +24,7 @@ function checkpointError(result, phase = 'prepare') {
   return error;
 }
 
-async function checkpoint(purpose = 'backup') {
+async function checkpoint(purpose = 'backup', beforeActivate) {
   if (!bridgeConfig()) return null;
   const token = randomUUID();
   let checkpoint;
@@ -33,6 +33,7 @@ async function checkpoint(purpose = 'backup') {
     if (result.status !== 200 || result.data?.token !== token || result.data.state?.version !== 1) {
       throw checkpointError(result);
     }
+    if (beforeActivate) await beforeActivate({ token, purpose, state: result.data.state });
     const activated = await bridgeRequest('/api/state/activate', { method: 'POST', body: { token } });
     if (activated.status !== 200 || !activated.data?.success) throw checkpointError(activated, 'activate');
     checkpoint = result.data;
@@ -70,8 +71,8 @@ async function restore(state, checkpoint) {
   if (result.status !== 200) throw new Error(`精修状态恢复失败（HTTP ${result.status}），请保留备份并检查挂载配置`);
 }
 async function hold(checkpoint, reason) {
+  clearInterval(checkpoint.timer);
   const result = await bridgeRequest('/api/state/block', { method: 'POST', body: { token: checkpoint.token, reason } });
   if (result.status !== 200) throw new Error('无法持久化恢复暂停，请保持服务停止并人工核对');
-  clearInterval(checkpoint.timer);
 }
 module.exports = { checkpoint, release, restore, hold, isConfigured: () => Boolean(bridgeConfig()) };

@@ -48,7 +48,7 @@ export const PicpeakExportCard: React.FC = () => {
       document.body.appendChild(a);
       a.click();
       a.remove();
-      window.URL.revokeObjectURL(url);
+      window.setTimeout(() => window.URL.revokeObjectURL(url), 30_000);
     } catch {
       toast.error(t('backup.picpeak.downloadFailed', 'Could not create the backup file.'));
     } finally {

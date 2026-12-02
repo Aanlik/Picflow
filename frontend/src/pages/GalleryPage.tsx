@@ -308,8 +308,8 @@ export const GalleryPage: React.FC = () => {
   // Show the same skeleton GalleryView uses while photos load, so the
   // visitor sees one continuous loading state from URL open to real photos
   // instead of three different full-page interstitials (#321).
-  if (!isAuthLoading && isAuthenticated && accessLevel === 'delivery' && rawSlug) {
-    return <Navigate to={`/gallery/${rawSlug}/delivery`} replace />;
+  if (!isAuthLoading && isAuthenticated && accessLevel === 'delivery' && resolvedSlug) {
+    return <Navigate to={`/gallery/${resolvedSlug}/delivery`} replace />;
   }
   if (isLoadingInfo) {
     return <GallerySkeleton />;

@@ -10,7 +10,7 @@ import { galleryService } from '../services/gallery.service';
 import { DownloadQueue } from '../components/gallery/DownloadQueue';
 import { DownloadResolutionModal } from '../components/gallery/DownloadResolutionModal';
 import { PhotoLightbox } from '../components/gallery/PhotoLightbox';
-import { Loading } from '../components/common';
+import { AuthenticatedImage, Loading } from '../components/common';
 import { getDownloadableSelectedPhotoIds, getPhotoDownloadFilenames } from '../components/gallery/downloadSelection';
 import { versionedRetouchUrl } from '../utils/versionedRetouchUrl';
 import type { RetouchWorkflow } from '../services/gallery.service';
@@ -261,7 +261,7 @@ export function DeliveryPortalPage() {
                 <article key={photo.id} className={`relative overflow-hidden rounded-xl border bg-white shadow-sm transition dark:bg-neutral-900 ${isSelected ? 'border-emerald-600 ring-2 ring-emerald-600/30' : 'border-neutral-200 dark:border-neutral-800'}`}>
                   <div className="relative aspect-[4/3] bg-neutral-100 dark:bg-neutral-800">
                     <button type="button" onClick={() => setPreviewIndex(index)} aria-label={t('deliveryPortal.viewPhoto', { filename })} className="block h-full w-full cursor-zoom-in">
-                      <img src={thumbnailUrl || previewUrl} alt="" loading="lazy" decoding="async" className="h-full w-full object-cover" />
+                      <AuthenticatedImage isGallery slug={slug} src={thumbnailUrl || previewUrl || ''} fallbackSrc={previewUrl} alt="" loading="lazy" decoding="async" className="h-full w-full object-cover" />
                       <span className="absolute bottom-2 right-2 grid h-8 w-8 place-items-center rounded-full bg-black/60 text-white opacity-90 transition hover:bg-black/75" aria-hidden="true"><Maximize2 className="h-4 w-4" /></span>
                     </button>
                     {isSelectionMode && canDownload && (

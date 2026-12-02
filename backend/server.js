@@ -170,7 +170,7 @@ app.use((req, res, next) => {
   }
 
   const path = req.path || '';
-  const slugMatch = path.match(/\/api\/(?:gallery|secure-images)\/([^\/]+)/);
+  const slugMatch = path.match(/\/api\/(?:gallery|secure-images|images)\/([^\/]+)/);
   const slug = slugMatch ? slugMatch[1] : req.requestedSlug;
   const adminToken = getAdminTokenFromRequest(req);
   const galleryToken = getGalleryTokenFromRequest(req, slug);
@@ -179,7 +179,8 @@ app.use((req, res, next) => {
   const isGalleryRequest = Boolean(slugMatch)
     || path.startsWith('/api/gallery')
     || path.startsWith('/gallery')
-    || path.startsWith('/api/secure-images');
+    || path.startsWith('/api/secure-images')
+    || path.startsWith('/api/images/');
 
   // Prefer admin credentials on admin routes so gallery sessions cannot override them.
   if (isAdminRequest) {
@@ -1059,6 +1060,8 @@ async function stopServer() {
 // Initialize services
 async function startServer() {
   try {
+    const { restoreService } = require('./src/services/restoreService');
+    await restoreService.recoverInterruptedRestore();
     // Initialize database
     await initializeDatabase();
     await require('./src/utils/authSecurity').assertAuthSecuritySchema();
@@ -1174,6 +1177,9 @@ async function startServer() {
       logger.warn('Install-from-backup hook threw:', err.message);
     }
 
+    if (await restoreService.hasUnfinishedRestore()) {
+      throw new Error('Install-time restore left an unfinished recovery; Picflow must recover before serving requests');
+    }
     // Start backup service
     await startBackupService();
 

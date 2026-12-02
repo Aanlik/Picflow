@@ -135,35 +135,35 @@ router.post('/:slug/upload', verifyGalleryAccess, denySlideshowToken, async (req
       const removeTempFiles = () => Promise.all(
         req.files.map((file) => fs.promises.unlink(file.path).catch(() => {}))
       );
-      // This guest route used to stop after extension/MIME checks. Validate
-      // signatures before queuing, then decode raster images just like the
-      // authenticated upload path (video and RAW files retain their own
-      // format-specific handling).
-      for (const file of req.files) {
-        if (!await validateFileContent(file.path, file.mimetype)) {
-          await removeTempFiles();
-          return res.status(400).json({ error: `File content does not match declared type: ${file.originalname}` });
-        }
-      }
-      await new Promise((resolve) => validateUploadedFiles(req, res, resolve));
-      if (req.files.length === 0) {
-        return res.status(400).json({
-          error: 'No valid images were uploaded',
-          errors: req.invalidFiles || [],
-        });
-      }
-      // A category must belong to this event or be global, the same rule the
-      // admin and v1 uploads apply. A category the guest sends outside that
-      // scope is refused; an event default that no longer resolves is dropped.
-      // Ids are integer columns: anything beyond that range cannot name a
-      // category, and passing it on would make Postgres reject the lookup.
-      const MAX_CATEGORY_ID = 2147483647;
-      const parseCategoryId = (raw) => {
-        const n = parseInt(raw, 10);
-        return Number.isInteger(n) && n > 0 && n <= MAX_CATEGORY_ID ? n : null;
-      };
-
       try {
+        // This guest route used to stop after extension/MIME checks. Validate
+        // signatures before queuing, then decode raster images just like the
+        // authenticated upload path (video and RAW files retain their own
+        // format-specific handling).
+        for (const file of req.files) {
+          if (!await validateFileContent(file.path, file.mimetype)) {
+            await removeTempFiles();
+            return res.status(400).json({ error: `File content does not match declared type: ${file.originalname}` });
+          }
+        }
+        await new Promise((resolve) => validateUploadedFiles(req, res, resolve));
+        if (req.files.length === 0) {
+          return res.status(400).json({
+            error: 'No valid images were uploaded',
+            errors: req.invalidFiles || [],
+          });
+        }
+        // A category must belong to this event or be global, the same rule the
+        // admin and v1 uploads apply. A category the guest sends outside that
+        // scope is refused; an event default that no longer resolves is dropped.
+        // Ids are integer columns: anything beyond that range cannot name a
+        // category, and passing it on would make Postgres reject the lookup.
+        const MAX_CATEGORY_ID = 2147483647;
+        const parseCategoryId = (raw) => {
+          const n = parseInt(raw, 10);
+          return Number.isInteger(n) && n > 0 && n <= MAX_CATEGORY_ID ? n : null;
+        };
+
         let numericCategoryId = null;
         const rawRequestedCategory = req.body.category_id;
         const requestedCategoryId = parseCategoryId(rawRequestedCategory);

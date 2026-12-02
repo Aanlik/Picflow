@@ -51,6 +51,7 @@ const CREDENTIAL_ENDPOINTS = [
   { method: 'POST', path: /^\/api\/auth\/gallery\/verify\/?$/i },
   { method: 'POST', path: /^\/api\/auth\/gallery\/share-login\/?$/i },
   { method: 'POST', path: /^\/api\/auth\/gallery\/[^/]+\/client-login\/?$/i },
+  { method: 'POST', path: /^\/api\/auth\/gallery\/[^/]+\/delivery-login\/?$/i },
   // First-run bootstrap: limit attempts to create the first administrator.
   { method: 'POST', path: /^\/api\/setup\/admin\/?$/i },
   // Password changes verify the CURRENT password first, so they are a
@@ -58,7 +59,7 @@ const CREDENTIAL_ENDPOINTS = [
   // drive, and one the general limiter never sees because the session's own
   // JWT skips it as authenticated. Only failed attempts count here, so the
   // one legitimate change a user makes costs nothing.
-  { method: 'POST', path: /^\/api\/auth\/admin\/change-password\/?$/i },
+  { method: 'POST', path: /^\/api\/(?:auth\/admin|admin\/auth)\/change-password\/?$/i },
 ];
 
 /**

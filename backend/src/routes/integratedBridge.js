@@ -5,6 +5,7 @@ const crypto = require('crypto');
 const multer = require('multer');
 const { db, logActivity } = require('../database/db');
 const { requirePermission } = require('../middleware/permissions');
+const { requireEventOwnership } = require('../middleware/ownership');
 const { integratedBridgeAuth } = require('../middleware/integratedBridgeAuth');
 const { replacePhoto } = require('../services/photoReplacementService');
 const { PhotoExportService } = require('../services/photoExportService');
@@ -24,8 +25,10 @@ const getStoragePath = () => process.env.STORAGE_PATH || path.join(__dirname, '.
 const uploadStorage = multer.diskStorage({
   destination: async (_req, _file, callback) => {
     const tempDir = path.join(getStoragePath(), 'temp');
-    await fs.mkdir(tempDir, { recursive: true });
-    callback(null, tempDir);
+    try {
+      await fs.mkdir(tempDir, { recursive: true });
+      callback(null, tempDir);
+    } catch (error) { callback(error); }
   },
   filename: (_req, file, callback) => {
     callback(null, `bridge_${Date.now()}_${crypto.randomBytes(6).toString('hex')}${path.extname(file.originalname)}`);
@@ -49,7 +52,7 @@ async function receiveReplacement(req, res, next) {
   });
 }
 
-router.get('/events/:id/metadata', integratedBridgeAuth, requirePermission('photos.view'), async (req, res) => {
+router.get('/events/:id/metadata', integratedBridgeAuth, requirePermission('photos.view'), requireEventOwnership, async (req, res) => {
   try {
     const eventId = Number.parseInt(req.params.id, 10);
     const event = await db('events').where({ id: eventId }).first('id', 'event_name');
@@ -61,7 +64,7 @@ router.get('/events/:id/metadata', integratedBridgeAuth, requirePermission('phot
   }
 });
 
-router.get('/events/:id/photos', integratedBridgeAuth, requirePermission('photos.view'), async (req, res) => {
+router.get('/events/:id/photos', integratedBridgeAuth, requirePermission('photos.view'), requireEventOwnership, async (req, res) => {
   try {
     const eventId = Number.parseInt(req.params.id, 10);
     const event = await db('events').where({ id: eventId }).first();
@@ -125,7 +128,7 @@ router.get('/events/:id/photos', integratedBridgeAuth, requirePermission('photos
   }
 });
 
-router.post('/events/:id/photos', integratedBridgeAuth, requirePermission('photos.upload'), receiveReplacement, async (req, res) => {
+router.post('/events/:id/photos', integratedBridgeAuth, requirePermission('photos.upload'), requireEventOwnership, receiveReplacement, async (req, res) => {
   const tempPath = req.file?.path;
   try {
     if (!req.file) return res.status(400).json({ error: '缺少精修文件' });

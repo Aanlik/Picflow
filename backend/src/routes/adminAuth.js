@@ -131,6 +131,7 @@ router.post('/change-password', [
     username: user.username,
     type: 'admin',
     role: user.role_name,
+    role_name: user.role_name,
     iat: iatAfterPasswordChange,
     loginTime: Date.now(),
     // Must ride along in the payload too, or the reissued session loses its

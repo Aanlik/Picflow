@@ -99,7 +99,7 @@ export const GalleryAuthProvider: React.FC<GalleryAuthProviderProps> = ({ childr
 
       const identifier = segments[1] || null;
       const tokenSegment = segments[2];
-      const isDeliveryPortalPath = tokenSegment === 'delivery';
+      const isGallerySubpage = tokenSegment === 'delivery' || tokenSegment === 'client-access';
 
       if (!identifier) {
         if (!cancelled) {
@@ -148,7 +148,7 @@ export const GalleryAuthProvider: React.FC<GalleryAuthProviderProps> = ({ childr
         lastResolvedIdentifier.current = null;
         setRouteInfo({
           slug: identifier,
-          token: isDeliveryPortalPath ? undefined : tokenSegment,
+          token: isGallerySubpage ? undefined : tokenSegment,
           identifier,
           ready: true,
         });
@@ -203,6 +203,7 @@ export const GalleryAuthProvider: React.FC<GalleryAuthProviderProps> = ({ childr
       : 'guest';
     setAccessLevel(cachedAccessLevel);
 
+    let cancelled = false;
     const initialise = async () => {
       try {
         setIsLoading(true);
@@ -214,6 +215,7 @@ export const GalleryAuthProvider: React.FC<GalleryAuthProviderProps> = ({ childr
           { params: { slug: currentSlug } }
         ));
 
+        if (cancelled) return;
         if (sessionResponse?.data?.valid && sessionResponse.data.type === 'gallery' && sessionResponse.data.eventSlug === currentSlug) {
           setIsAuthenticated(true);
           // The SERVER's view of this session, not the per-tab sessionStorage
@@ -235,6 +237,7 @@ export const GalleryAuthProvider: React.FC<GalleryAuthProviderProps> = ({ childr
           // this refresh the cache could only be cleared by closing the tab or
           // wiping site data manually (#625).
           const galleryData = await galleryService.getGalleryPhotos(currentSlug);
+          if (cancelled) return;
           if (galleryData?.event) {
             const normalizedEvent = normalizeEvent(galleryData.event);
             setEvent(normalizedEvent);
@@ -248,6 +251,7 @@ export const GalleryAuthProvider: React.FC<GalleryAuthProviderProps> = ({ childr
 
         if (routeInfo.token) {
           const verify = await galleryService.verifyToken(currentSlug, routeInfo.token);
+          if (cancelled) return;
           if (verify?.valid) {
             // An admin preview does not take a guest session (#1386). The admin
             // cookie plus admin_preview=1 already authorizes every gallery call,
@@ -258,6 +262,7 @@ export const GalleryAuthProvider: React.FC<GalleryAuthProviderProps> = ({ childr
               && new URLSearchParams(window.location.search).get('admin_preview') === '1';
             if (isAdminPreview) {
               const previewData = await galleryService.getGalleryPhotos(currentSlug);
+              if (cancelled) return;
               if (previewData?.event) {
                 const previewEvent = normalizeEvent(previewData.event);
                 setEvent(previewEvent);
@@ -268,6 +273,7 @@ export const GalleryAuthProvider: React.FC<GalleryAuthProviderProps> = ({ childr
             }
 
             const response = await authService.shareLinkLogin(currentSlug, routeInfo.token);
+            if (cancelled) return;
             if (response?.event) {
               // Store token and slug BEFORE setting authenticated state to avoid
               // race condition where photo queries fire before token is available
@@ -293,6 +299,7 @@ export const GalleryAuthProvider: React.FC<GalleryAuthProviderProps> = ({ childr
         safeRemoveItem('session', `gallery_access_level_${currentSlug}`);
         clearGalleryToken(currentSlug);
       } catch (initialiseError: any) {
+        if (cancelled) return;
         setIsAuthenticated(false);
         safeRemoveItem('session', `gallery_event_${currentSlug}`);
         setEvent(null);
@@ -303,13 +310,14 @@ export const GalleryAuthProvider: React.FC<GalleryAuthProviderProps> = ({ childr
           setError(initialiseError.response.data.error);
         }
       } finally {
-        setIsLoading(false);
+        if (!cancelled) setIsLoading(false);
       }
     };
 
     initialise();
 
     return () => {
+      cancelled = true;
       clearActiveGallerySlug();
     };
   }, [routeInfo]);
