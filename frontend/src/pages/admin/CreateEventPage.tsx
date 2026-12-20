@@ -1,5 +1,5 @@
 import { NasFolderSelection } from '../../components/admin/NasFolderSelection';
-import { externalMediaService, type MaterialPurpose } from '../../services/externalMedia.service';
+import { scanNotice, externalMediaService, type MaterialPurpose } from '../../services/externalMedia.service';
 import { PHOTO_WORKFLOW_MODE } from '../../config/photography';
 import React, { useState, useRef, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
@@ -332,7 +332,11 @@ export const CreateEventPage: React.FC = () => {
         for (const folder of nasFolders) {
           try {
             const { source } = await externalMediaService.addSource(data.id, folder);
-            await externalMediaService.scanSource(data.id, source.id);
+            try {
+              await externalMediaService.scanSource(data.id, source.id);
+            } catch (error) {
+              toast.warning(t(scanNotice(error) || 'nasFolder.scanFailed'));
+            }
           } catch {
             sourceSetupFailed = true;
           }

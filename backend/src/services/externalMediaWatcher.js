@@ -7,7 +7,7 @@ const { db } = require('../database/db');
 const { formatBoolean } = require('../utils/dbCompat');
 const logger = require('../utils/logger');
 const { setScanState, validateFolder } = require('./externalMediaSources');
-const { importExternalFolder, ImportInProgressError, IMAGE_EXTENSIONS } = require('./externalImportService');
+const { importExternalFolder, ImportInProgressError, IMAGE_EXTENSIONS, MANUAL_SCAN_OWNER, SCAN_LEASE_MS, jobNameFor } = require('./externalImportService');
 const { containsDeliveryDirectory } = require('../utils/materialPathRules');
 
 const envInt = (name, fallback) => {
@@ -62,7 +62,7 @@ async function runImport(sourceId, reason) {
     return result;
   } catch (err) {
     if (err instanceof ImportInProgressError) {
-      if (reason === 'change') scheduleImport(sourceId);
+      if (reason === 'change' || reason === 'start') scheduleImport(sourceId);
       return null;
     }
     await setScanState(sourceId, { status: 'error', error: String(err.message).slice(0, 2000) }).catch(() => {});
@@ -152,7 +152,7 @@ async function startWatching(source) {
       setScanState(source.id, { status: 'error', error: String(err.message).slice(0, 2000) }).catch(() => {});
       stopWatching(source.id).catch(() => {});
     });
-  await setScanState(source.id, { status: 'watching', error: null });
+  if (source.status !== 'scanning') await setScanState(source.id, { status: 'watching', error: null });
   logger.info(`[externalMediaWatcher] watching source ${source.id} for event ${source.event_id} at '${source.relative_path}'${USE_POLLING ? ' (polling)' : ''}`);
   return true;
 }
@@ -194,7 +194,36 @@ async function sweep() {
   for (const sourceId of [...watched.keys()]) await runImport(sourceId, 'sweep');
 }
 
+let recoveryTimer;
+// Explicit folder scans also run on drafts and sources with monitoring off.
+// Only replay the standard recursive scan, never legacy custom mappings.
+async function recoverFolderScans() {
+  const jobs = await db('maintenance_jobs').where({ is_running: true, owner: MANUAL_SCAN_OWNER })
+    .where('heartbeat_at', '<', new Date(Date.now() - SCAN_LEASE_MS).toISOString())
+    .select('job_name', 'claim_token');
+  for (const job of jobs) {
+    const sourceId = Number(job.job_name.split(':')[1]);
+    if (!job.claim_token || job.job_name !== jobNameFor(sourceId)) continue;
+    try {
+      const source = await db('external_media_sources as s').join('events as e', 'e.id', 's.event_id')
+        .where({ 's.id': sourceId, 's.is_active': formatBoolean(true), 's.status': 'scanning' })
+        .where(function () { this.where('e.is_archived', formatBoolean(false)).orWhereNull('e.is_archived'); })
+        .select('s.event_id').first();
+      if (!source) continue;
+      await importExternalFolder({ eventId: source.event_id, sourceId, resumable: true,
+        resumeToken: job.claim_token, actor: ACTOR });
+    } catch (error) {
+      if (!(error instanceof ImportInProgressError)) logger.warn('Folder scan recovery failed', { sourceId, error: error.message });
+    }
+  }
+}
+
 function startExternalMediaWatcher() {
+  if (!recoveryTimer) {
+    recoveryTimer = setTimeout(() => recoverFolderScans().catch(error =>
+      logger.warn('Could not recover folder scans', { error: error.message })), SCAN_LEASE_MS + 1000);
+    recoveryTimer.unref?.();
+  }
   if (!ENABLED) { logger.info('[externalMediaWatcher] disabled via EXTERNAL_MEDIA_WATCH=false'); return null; }
   if (started) return null;
   started = true;
@@ -210,6 +239,8 @@ function startExternalMediaWatcher() {
 }
 
 async function stopExternalMediaWatcher() {
+  clearTimeout(recoveryTimer);
+  recoveryTimer = null;
   if (reconcileTimer) clearInterval(reconcileTimer);
   if (sweepTimer) clearInterval(sweepTimer);
   reconcileTimer = null;
@@ -220,6 +251,7 @@ async function stopExternalMediaWatcher() {
 }
 
 module.exports = {
+  recoverFolderScans,
   startExternalMediaWatcher,
   stopExternalMediaWatcher,
   reconcile,

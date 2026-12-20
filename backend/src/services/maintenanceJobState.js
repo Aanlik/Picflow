@@ -89,27 +89,29 @@ async function ensure(jobName) {
  * is still renewing — the caller should answer 409. The token must be passed
  * to every subsequent heartbeat/release for this run.
  */
-async function claim(jobName, { staleAfterMs = DEFAULT_STALE_MS } = {}) {
+async function claim(jobName, { staleAfterMs = DEFAULT_STALE_MS, owner = OWNER, resumeToken } = {}) {
   const stamp = nowIso();
   const cutoff = cutoffIso(staleAfterMs);
   const token = crypto.randomBytes(16).toString('hex');
 
-  const claimed = await db('maintenance_jobs')
+  const query = db('maintenance_jobs')
     .where({ job_name: jobName })
     .where(function () {
       // Free, or held by a run that has stopped renewing. heartbeat_at is
       // always written by the claim below, so a running job cannot have a null
       // heartbeat — no third case to handle here.
       this.where('is_running', false).orWhere('heartbeat_at', '<', cutoff);
-    })
-    .update({
-      is_running: true,
-      started_at: stamp,
-      heartbeat_at: stamp,
-      finished_at: null,
-      owner: OWNER,
-      claim_token: token,
     });
+  // A delayed recovery must not restart a job that already finished or changed hands.
+  if (resumeToken) query.where({ is_running: true, claim_token: resumeToken });
+  const claimed = await query.update({
+    is_running: true,
+    started_at: stamp,
+    heartbeat_at: stamp,
+    finished_at: null,
+    owner,
+    claim_token: token,
+  });
 
   return claimed > 0 ? token : null;
 }

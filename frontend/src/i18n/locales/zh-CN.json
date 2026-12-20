@@ -4230,6 +4230,9 @@
     "linkedSuccess": "NAS 文件夹已关联：新增 {{imported}} 张，跳过 {{skipped}} 张。",
     "linkAndImport": "关联文件夹并导入照片",
     "importFailed": "无法关联或导入此文件夹。请检查文件夹和读取权限后重试。",
+    "scanInterrupted": "文件夹已关联，扫描连接中断。服务恢复后请刷新文件夹列表，若未完成可点「立即扫描」，无需重新添加。",
+    "scanBusy": "该文件夹正在扫描或等待恢复，无需重复添加。",
+    "scanFailed": "文件夹已关联，但扫描失败。请检查目录状态后重试。",
     "linkFailedAfterCreate": "项目已创建，但 NAS 文件夹关联失败。请打开“照片”页完成关联。",
     "autoImportSaveFailed": "照片已导入，但自动导入设置未能保存。请检查项目设置。",
     "statusPlaceholder": "状态"

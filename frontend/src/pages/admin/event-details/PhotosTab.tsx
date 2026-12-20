@@ -11,7 +11,7 @@ import { PhotoUploadModal } from '../../../components/admin/PhotoUploadModal';
 import { PhotoFilterPanel } from '../../../components/admin/PhotoFilterPanel';
 import { PhotoExportMenu } from '../../../components/admin/PhotoExportMenu';
 import { PermissionGate } from '../../../components/admin/PermissionGate';
-import { externalMediaService, type MaterialPurpose } from '../../../services/externalMedia.service';
+import { scanNotice, externalMediaService, type MaterialPurpose } from '../../../services/externalMedia.service';
 import { AdminPhoto, type PhotoFilters as PhotoFilterParams, type FeedbackFilters, type FilterSummary } from '../../../services/photos.service';
 import { NasFolderSelection } from '../../../components/admin/NasFolderSelection';
 import { snapshotSourcePhotoCounts, sourcePhotoCountsChanged } from './sourcePhotoCounts';
@@ -63,10 +63,11 @@ export const PhotosTab: React.FC<PhotosTabProps> = ({
     queryKey: ['external-material-sources', id],
     queryFn: () => externalMediaService.listSources(parseInt(id!)),
     enabled: Boolean(id),
-    retry: false,
+    retry: (attempt, error) => attempt < 5 && scanNotice(error) === 'nasFolder.scanInterrupted',
     // Watcher imports run outside this page's manual scan mutation. Poll only
     // the small source summary while the published event has active watches.
     refetchInterval: (query) => {
+      if (query.state.data?.sources.some(source => source.status === 'scanning')) return 5000;
       if (!eventIsActive) return false;
       const sources = query.state.data?.sources || [];
       return sources.some((source) => asEnabled(source.is_active) && asEnabled(source.watch_enabled))
@@ -208,9 +209,11 @@ export const PhotosTab: React.FC<PhotosTabProps> = ({
                       refreshMaterialSources();
                       queryClient.invalidateQueries({ queryKey: ['admin-event-photos', id] });
                       refetchPhotos();
-                    } catch {
+                    } catch (error) {
                       refreshMaterialSources();
-                      toast.error(t('nasFolder.importFailed'));
+                      const notice = scanNotice(error);
+                      if (notice) toast.warning(t(notice));
+                      else toast.error(t('nasFolder.scanFailed'));
                     }
                     finally { setImporting(false); }
                   }}>{t('nasFolder.scanNow')}</Button>
@@ -345,14 +348,16 @@ export const PhotosTab: React.FC<PhotosTabProps> = ({
                     queryClient.invalidateQueries({ queryKey: ['admin-event-filter-summary', id] });
                     queryClient.invalidateQueries({ queryKey: ['admin-event-photos', id] });
                     setShowExternalImport(false);
-                  } catch {
+                  } catch (error) {
                     if (addedSourceId !== null) {
                       setShowExternalImport(false);
                       refreshMaterialSources();
                       queryClient.invalidateQueries({ queryKey: ['admin-event-photos', id] });
                       refetchPhotos();
-                    }
-                    toast.error(t('nasFolder.importFailed'));
+                      const notice = scanNotice(error);
+                      if (notice) toast.warning(t(notice));
+                      else toast.error(t('nasFolder.scanFailed'));
+                    } else toast.error(t('nasFolder.importFailed'));
                   } finally {
                     setImporting(false);
                   }

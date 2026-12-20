@@ -110,6 +110,7 @@ router.post('/events/:id/sources/:sourceId/scan', adminAuth, requirePermission('
     const result = await importExternalFolder({
       eventId,
       sourceId,
+      resumable: true,
       recursive: true,
       actor: { type: 'admin', id: req.admin?.id, name: req.admin?.username },
     });

@@ -1,5 +1,12 @@
 import { api } from '../config/api';
 
+export function scanNotice(error: unknown) {
+  const response = (error as { response?: { status?: number; data?: { code?: string } } })?.response;
+  if (response?.data?.code === 'MATERIAL_SCAN_IN_PROGRESS') return 'nasFolder.scanBusy';
+  if (!response || [502, 503, 504].includes(response.status || 0)) return 'nasFolder.scanInterrupted';
+  return null;
+}
+
 export type ExternalMediaErrorKey = 'readPermissionDenied' | 'folderUnavailable' | 'readError';
 
 export function externalMediaErrorKey(error: unknown): ExternalMediaErrorKey {

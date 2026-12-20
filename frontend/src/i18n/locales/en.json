@@ -4258,6 +4258,9 @@
     "linkedSuccess": "NAS folder linked: {{imported}} added, {{skipped}} skipped.",
     "linkAndImport": "Link folder and import photos",
     "importFailed": "Could not add or scan this folder. Check the folder and permissions.",
+    "scanInterrupted": "Folder linked. Scan connection interrupted. Refresh the folder list after recovery and scan again if needed.",
+    "scanBusy": "Scan in progress or awaiting recovery. No need to add the folder again.",
+    "scanFailed": "Folder linked, but scan failed. Check the folder and retry.",
     "linkFailedAfterCreate": "The project was created, but one or more NAS folders could not be linked. Finish setup on the Photos tab.",
     "autoImportSaveFailed": "Photos were imported, but automatic import settings could not be saved.",
     "statusPlaceholder": "Status"

@@ -48,6 +48,9 @@ class EventNotFoundError extends Error {
   }
 }
 
+// Keep scan leases independent of the much slower maintenance sweeps.
+const SCAN_LEASE_MS = 90000;
+const MANUAL_SCAN_OWNER = 'material-folder-scan';
 const jobNameFor = (sourceId) => `external_import_source:${sourceId}`;
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -187,6 +190,8 @@ async function importExternalFolder({
   actor = null,
   automatic = false,
   settleMs = 0,
+  resumable = false,
+  resumeToken,
 }) {
   // Load event
   const event = await db('events').where('id', eventId).first();
@@ -222,7 +227,11 @@ async function importExternalFolder({
   // reports a nonsense `skipped: 6012` back. Failing fast says what happened.
   const jobName = jobNameFor(source.id);
   await jobState.ensure(jobName);
-  const token = await jobState.claim(jobName);
+  const token = await jobState.claim(jobName, {
+    staleAfterMs: SCAN_LEASE_MS,
+    owner: resumable ? MANUAL_SCAN_OWNER : undefined,
+    resumeToken,
+  });
   if (!token) throw new ImportInProgressError(eventId);
 
   // Renew the lease on a clock for the WHOLE run, walk included. A large tree
@@ -254,7 +263,7 @@ async function importExternalFolder({
     if (automatic) {
       stillEligible().then((ok) => { if (!ok) lost = true; }).catch(() => {});
     }
-  }, jobState.HEARTBEAT_INTERVAL_MS);
+  }, SCAN_LEASE_MS / 6);
   heartbeatTimer.unref?.();
 
   try {
@@ -614,7 +623,7 @@ module.exports = {
   recordExclusions,
   ImportInProgressError,
   EventNotFoundError,
-  jobNameFor,
+  jobNameFor, SCAN_LEASE_MS, MANUAL_SCAN_OWNER,
   IMAGE_EXTENSIONS,
   dedupeByRootRelativePath,
 };
