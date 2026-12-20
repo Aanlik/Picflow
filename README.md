@@ -341,3 +341,11 @@ Picflow 基于 [PicPeak/picpeak](https://github.com/PicPeak/picpeak) 定制并�
 - [Bridge 内部服务](bridge/README.md)
 - [中文界面维护与翻译检查](docs/zh-CN-maintenance.md)
 - [版本记录](CHANGELOG.md) · [发布流程](RELEASING.md) · [环境变量示例](.env.example)
+
+## 赞赏支持
+
+如果本项目对你有帮助，欢迎微信赞赏支持：
+
+<p align="center">
+  <img src="docs/wechat-sponsor.jpg" alt="微信赞赏码" width="260">
+</p>
