@@ -41,7 +41,7 @@ async function getGalleryPhotos({ event, query = {}, identity, accessLevel, admi
   // Build the query with sorting
   const sortOrder = order === 'asc' ? 'asc' : 'desc';
   const isClient = accessLevel === 'client';
-  let photosQuery = db('photos')
+  let photosQuery = db('photos').whereNull('photos.external_missing_at')
     .where('photos.event_id', event.id)
   // Guests/clients never see photos still being processed by the
   // background worker — the original is on disk but the thumbnail
@@ -321,7 +321,7 @@ async function getGalleryPhotos({ event, query = {}, identity, accessLevel, admi
 
   // Get actual categories used by photos in this event
   // This includes both global categories and event-specific ones
-  let categoryQuery = db('photos')
+  let categoryQuery = db('photos').whereNull('photos.external_missing_at')
     .where('event_id', event.id)
     .whereNotNull('category_id')
     .distinct('category_id');

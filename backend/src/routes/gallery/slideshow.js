@@ -18,7 +18,7 @@ const { slideshowCredentialClaim } = require('../../utils/galleryCredentialCutof
 const { applySlideshowMediaFilter } = require('../../utils/photoVisibility');
 
 function slideshowPhotosQuery(eventId, categoryId = null) {
-  const q = db('photos')
+  const q = db('photos').whereNull('photos.external_missing_at')
     .where('photos.event_id', eventId)
     .where(function() {
       this.where('photos.processing_status', 'complete').orWhereNull('photos.processing_status');

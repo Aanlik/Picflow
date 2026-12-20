@@ -92,6 +92,13 @@ export const PhotosTab: React.FC<PhotosTabProps> = ({
     void queryClient.invalidateQueries({ queryKey: ['admin-event-filter-summary', id] });
     void queryClient.invalidateQueries({ queryKey: ['admin-event', id] });
   }, [id, sourcePhotoCountRows, queryClient]);
+  const showScanResult = (result: Awaited<ReturnType<typeof externalMediaService.scanSource>>) => {
+    const message = t('nasFolder.scanSuccess', {
+      imported: result.imported, skipped: result.skipped, removed: result.removed ?? 0, restored: result.restored ?? 0,
+    });
+    if (result.cleanupFailed) toast.warning(message + ' ' + t('nasFolder.cleanupFailed', { count: result.cleanupFailed }));
+    else toast.success(message);
+  };
   const refreshMaterialSources = () => {
     void queryClient.invalidateQueries({ queryKey: ['external-material-sources', id] });
   };
@@ -205,7 +212,7 @@ export const PhotosTab: React.FC<PhotosTabProps> = ({
                     try {
                       setImporting(true);
                       const result = await externalMediaService.scanSource(parseInt(id!), source.id);
-                      toast.success(t('nasFolder.scanSuccess', { imported: result.imported, skipped: result.skipped }));
+                      showScanResult(result);
                       refreshMaterialSources();
                       queryClient.invalidateQueries({ queryKey: ['admin-event-photos', id] });
                       refetchPhotos();
@@ -341,7 +348,7 @@ export const PhotosTab: React.FC<PhotosTabProps> = ({
                     });
                     addedSourceId = source.id;
                     const result = await externalMediaService.scanSource(parseInt(id!), source.id);
-                    toast.success(t('nasFolder.scanSuccess', { imported: result.imported, skipped: result.skipped }));
+                    showScanResult(result);
                     if (bridge_sync_warning) toast.warning(t('nasFolder.bridgeSyncWarning'));
                     refreshMaterialSources();
                     queryClient.invalidateQueries({ queryKey: ['admin-event', id] });

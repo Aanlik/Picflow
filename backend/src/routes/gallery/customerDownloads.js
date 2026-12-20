@@ -85,7 +85,7 @@ router.get('/:slug/download-history', ...middleware, async (req, res) => {
       .limit(50)
       .offset((page - 1) * 50);
     const existing = new Set(
-      await db('photos')
+      await db('photos').whereNull('photos.external_missing_at')
         .whereIn('id', rows.map((row) => row.photo_id).filter(Boolean))
         .pluck('id'),
     );
@@ -123,7 +123,7 @@ router.post('/:slug/download-history', ...middleware, async (req, res) => {
       return res.status(400).json({ code: 'INVALID_DOWNLOAD_TASK' });
     if (!parseBooleanInput(req.event.allow_downloads, true))
       return res.status(403).json({ code: 'DOWNLOAD_DISABLED' });
-    const photo = await db('photos')
+    const photo = await db('photos').whereNull('photos.external_missing_at')
       .where({ id: photo_id, event_id: req.event.id })
       .first();
     if (!photo)

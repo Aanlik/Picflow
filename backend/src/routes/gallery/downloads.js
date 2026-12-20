@@ -81,7 +81,7 @@ router.get('/:slug/download/:photoId', verifyGalleryAccess, resolveGuest, denySl
       return res.status(403).json({ error: 'Downloads are disabled for this gallery' });
     }
 
-    const photo = await db('photos')
+    const photo = await db('photos').whereNull('photos.external_missing_at')
       .where({ id: photoId, event_id: req.event.id })
       .first();
 
@@ -515,7 +515,7 @@ router.get('/:slug/download-all', verifyGalleryAccess, resolveGuest, denySlidesh
     // hidden photos exist, guests fall through to the visibility-filtered
     // stream below. PIN-clients always stream a full archive.
     const isClient = canSeeHiddenPhotos(req.accessLevel);
-    const eventHasHidden = await db('photos')
+    const eventHasHidden = await db('photos').whereNull('photos.external_missing_at')
       .where({ event_id: req.event.id, visibility: 'hidden' })
       .first()
       .then(Boolean);
@@ -525,7 +525,7 @@ router.get('/:slug/download-all', verifyGalleryAccess, resolveGuest, denySlidesh
     // prebuilt zip would hand them exactly the photos they may not download.
     const eventHasDownloadRestrictedPhotos = (isClient || eventHasHidden)
       ? false
-      : await db('photos')
+      : await db('photos').whereNull('photos.external_missing_at')
         .join('photo_categories', 'photos.category_id', 'photo_categories.id')
         .where('photos.event_id', req.event.id)
         .where('photo_categories.allow_downloads', false)
@@ -574,7 +574,7 @@ router.get('/:slug/download-all', verifyGalleryAccess, resolveGuest, denySlidesh
     // Uncategorised photos are always included; categories without the column
     // (pre-migration-135) fall through the LEFT JOIN's null and are included.
     const photos = await applyPhotoVisibilityFilter(
-      db('photos')
+      db('photos').whereNull('photos.external_missing_at')
         .leftJoin('photo_categories', 'photos.category_id', 'photo_categories.id')
         .where('photos.event_id', req.event.id)
         .modify((query) => filterDownloadable(query, req.event))
@@ -774,7 +774,7 @@ router.post('/:slug/download-selected', verifyGalleryAccess, resolveGuest, denyS
     // Fetch photos — exclude photos in categories that disabled downloads (#640).
     // Same LEFT JOIN pattern as the download-all endpoint.
     const photos = await applyPhotoVisibilityFilter(
-      db('photos')
+      db('photos').whereNull('photos.external_missing_at')
         .leftJoin('photo_categories', 'photos.category_id', 'photo_categories.id')
         .where('photos.event_id', req.event.id)
         .whereIn('photos.id', photoIds)

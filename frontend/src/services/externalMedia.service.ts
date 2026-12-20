@@ -39,6 +39,9 @@ export interface ExternalMediaImportOptions {
 }
 
 export interface ExternalMediaImportResult {
+  removed?: number;
+  restored?: number;
+  cleanupFailed?: number;
   imported: number;
   skipped: number;
   thumbnailsQueued: number;

@@ -284,7 +284,7 @@ class PhotoFilterBuilder {
    */
   static buildCountQuery(db, eventId, filters = {}, identityMode = 'simple') {
     const builder = new PhotoFilterBuilder(
-      db('photos').count('* as count'),
+      db('photos').whereNull('photos.external_missing_at').count('* as count'),
       eventId,
       identityMode
     );
@@ -296,7 +296,7 @@ class PhotoFilterBuilder {
    * Build a summary query for feedback counts
    */
   static async getSummary(db, eventId, identityMode = 'simple') {
-    const result = await db('photos')
+    const result = await db('photos').whereNull('photos.external_missing_at')
       .where('event_id', eventId)
       .select(
         db.raw('COUNT(*) as total'),

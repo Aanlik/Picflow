@@ -110,7 +110,7 @@ class DownloadJobService {
    * the dedup identity and to build the archive, so the two can never drift.
    */
   photoQuery(eventId, photoIds, accessLevel, event) {
-    let query = db('photos')
+    let query = db('photos').whereNull('photos.external_missing_at')
       .leftJoin('photo_categories', 'photos.category_id', 'photo_categories.id')
       .where('photos.event_id', eventId)
       .modify((q) => { if (event) filterDownloadable(q, event); })

@@ -246,6 +246,7 @@ async function replacePhoto(existingPhoto, newFileTempPath, { originalFilename, 
       // The external file itself is never touched: this repoints the row, it
       // does not delete or move anything on the share.
       source_origin: 'managed',
+      external_missing_at: null,
       // An untyped replacement is not necessarily the same kind as the
       // previous bytes. Require review rather than inheriting access rights.
       download_source_kind: downloadSourceKind || null,

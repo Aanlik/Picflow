@@ -379,6 +379,20 @@ async function importExternalFolder({
       // or hide existing source relationships.
     }
 
+    // Never infer deletion from a partial walk, a failed stat or a legacy import.
+    let changes = {};
+    if (!event.is_archived && (automatic || resumable) && recursive && !walkBudget.truncated && preparedFiles.length === files.length) {
+      changes = await require('./externalMissingPhotos').reconcileMissing({
+        source, baseAbs, present: new Set(preparedFiles.map(file => toRootRelative(file.rel))),
+        eligible: async () => {
+          if (lost || !await jobState.heartbeat(jobName, token)) return false;
+          if (automatic) return stillEligible();
+          const current = await materialSources.getSource(eventId, source.id);
+          const project = await db('events').where({ id: eventId }).first();
+          return current?.is_active && current.relative_path === source.relative_path && project && !project.is_archived;
+        },
+      });
+    }
     let imported = 0;
     let failedFiles = 0;
     let thumbnailsGenerated = 0;
@@ -578,7 +592,7 @@ async function importExternalFolder({
     }
 
     const result = {
-      imported, skipped, deferred, excluded, thumbnailsGenerated, thumbnailsFailed, failedFiles,
+      ...changes, imported, skipped, deferred, excluded, thumbnailsGenerated, thumbnailsFailed, failedFiles,
       truncated: walkBudget.truncated, capReached,
     };
 
@@ -586,7 +600,7 @@ async function importExternalFolder({
     // watcher re-runs this pass on a timer for every watched event, and a
     // "0 imported, 6012 skipped" row every fifteen minutes per event would
     // bury the entries an admin is actually looking for.
-    if (imported > 0 || actor?.type !== 'system') {
+    if (imported > 0 || changes.removed || changes.restored || actor?.type !== 'system') {
       await logActivity(
         'external_import_completed',
         { event_id: eventId, external_source_id: source.id, ...result, external_path },
@@ -598,7 +612,7 @@ async function importExternalFolder({
     if (!superseded && await jobState.heartbeat(jobName, token)) {
       await materialSources.setScanState(source.id, {
         status: source.watch_enabled ? 'watching' : 'ready',
-        error: failedFiles ? `有 ${failedFiles} 个文件导入失败，请查看日志` : null,
+        error: changes.cleanupFailed ? `有 ${changes.cleanupFailed} 张照片的云端预览清理失败，下次扫描重试` : failedFiles ? `有 ${failedFiles} 个文件导入失败，请查看日志` : null,
         scannedAt: new Date().toISOString(),
       });
     }

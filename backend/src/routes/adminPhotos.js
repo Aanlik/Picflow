@@ -321,7 +321,7 @@ router.post('/:eventId/upload', adminAuth, requirePermission('photos.upload'), r
 
     // Enforce photo cap if set (replacements don't count as new)
     if (event.photo_cap && event.photo_cap > 0) {
-      const existingPhotoCount = await db('photos')
+      const existingPhotoCount = await db('photos').whereNull('external_missing_at')
         .where({ event_id: eventId })
         .count('id as count')
         .first();
@@ -1229,7 +1229,7 @@ router.get('/:eventId/photos', adminAuth, requirePermission('photos.view'), requ
     const order = ['asc', 'desc'].includes(req.query.order) ? req.query.order : 'desc';
     const logic = req.query.logic === 'OR' ? 'OR' : 'AND';
 
-    let query = db('photos')
+    let query = db('photos').whereNull('photos.external_missing_at')
       .where({ 'photos.event_id': eventId })
       .leftJoin('photo_categories', 'photos.category_id', 'photo_categories.id')
       .select('photos.*', 'photo_categories.name as pc_name', 'photo_categories.slug as pc_slug');

@@ -22,7 +22,7 @@ router.get('/:slug/retouch-workflow', verifyGalleryAccess, resolveGuest, blockHi
       getPublicPhotoStates(req.event.id),
       generateGuestIdentifier(req),
     ]);
-    const visiblePhotos = await db('photos').where({ event_id: req.event.id }).select('id', 'visibility');
+    const visiblePhotos = await db('photos').whereNull('photos.external_missing_at').where({ event_id: req.event.id }).select('id', 'visibility');
     const visibleIds = new Set(visiblePhotos
       .filter((photo) => !isPhotoHiddenFromViewer(photo, req.accessLevel))
       .map((photo) => Number(photo.id)));
@@ -89,7 +89,7 @@ router.post('/:slug/photos/:photoId/retouch-selection',
       if (!Number.isSafeInteger(photoId) || photoId < 1 || typeof req.body?.selected !== 'boolean') {
         return res.status(400).json({ error: 'Invalid retouch selection' });
       }
-      const photo = await db('photos').where({ id: photoId, event_id: event.id }).first();
+      const photo = await db('photos').whereNull('photos.external_missing_at').where({ id: photoId, event_id: event.id }).first();
       if (!photo || isPhotoHiddenFromViewer(photo, req.accessLevel)) return res.sendStatus(404);
 
       const settings = await feedbackService.getEventFeedbackSettings(event.id);
@@ -155,7 +155,7 @@ router.post('/:slug/retouch-selections/batch',
       if (settings.identity_mode === 'guest' && (!req.guest || req.guest.eventId !== event.id)) {
         return res.status(401).json({ error: 'Guest identity required', code: 'GUEST_IDENTITY_REQUIRED' });
       }
-      const photos = await db('photos').where({ event_id: event.id }).whereIn('id', photoIds);
+      const photos = await db('photos').whereNull('photos.external_missing_at').where({ event_id: event.id }).whereIn('id', photoIds);
       if (photos.length !== photoIds.length || photos.some((photo) => isPhotoHiddenFromViewer(photo, req.accessLevel))) {
         return res.status(404).json({ error: 'Photo not found' });
       }
@@ -214,7 +214,7 @@ router.post('/:slug/photos/:photoId/withdraw-selection',
       const event = req.event;
       const photoId = Number(req.params.photoId);
       if (!Number.isSafeInteger(photoId) || photoId < 1) return res.status(400).json({ error: 'Invalid photo ID' });
-      const photo = await db('photos').where({ id: photoId, event_id: event.id }).first();
+      const photo = await db('photos').whereNull('photos.external_missing_at').where({ id: photoId, event_id: event.id }).first();
       if (!photo || isPhotoHiddenFromViewer(photo, req.accessLevel)) return res.sendStatus(404);
       const deleteDelivered = req.body?.delete_delivered;
       if (typeof deleteDelivered !== 'boolean') return res.status(400).json({ error: 'Please choose whether to delete the delivered image' });
@@ -286,7 +286,7 @@ router.post('/:slug/photos/:photoId/retouch-requests',
       const settings = await feedbackService.getEventFeedbackSettings(event.id);
       const photoId = Number(req.params.photoId);
       if (!Number.isSafeInteger(photoId) || photoId < 1) return res.status(400).json({ error: 'Invalid photo ID' });
-      const photo = await db('photos').where({ id: photoId, event_id: event.id }).first();
+      const photo = await db('photos').whereNull('photos.external_missing_at').where({ id: photoId, event_id: event.id }).first();
       if (!photo || isPhotoHiddenFromViewer(photo, req.accessLevel)) return res.sendStatus(404);
 
       if (await db('workflow_withdrawal_intents').where({ photo_id: photoId, event_id: event.id }).first()) return res.status(409).json({ error: '撤回任务仍在处理中', code: 'WITHDRAW_PENDING' });
@@ -407,7 +407,7 @@ router.delete('/:slug/retouch-requests/:requestId',
         .where({ id: requestId, event_id: req.event.id, guest_identifier: guestIdentifier })
         .first();
       if (!request) return res.sendStatus(404);
-      const photo = await db('photos').where({ id: request.photo_id, event_id: req.event.id }).first();
+      const photo = await db('photos').whereNull('photos.external_missing_at').where({ id: request.photo_id, event_id: req.event.id }).first();
       if (!photo || isPhotoHiddenFromViewer(photo, req.accessLevel)) return res.sendStatus(404);
       if (['cancelled', 'completed', 'closed'].includes(request.status)) {
         return res.status(409).json({ error: 'This request can no longer be cancelled', code: 'REQUEST_NOT_CANCELLABLE' });

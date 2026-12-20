@@ -46,10 +46,10 @@ router.get('/events/:id/sources', adminAuth, requirePermission('photos.view'), r
   try {
     const rows = await sources.listSources(eventId);
     const result = await Promise.all(rows.map(async (row) => {
-      const [{ count }] = await db('photos').where({ event_id: eventId, external_source_id: row.id }).count('* as count');
+      const [{ count }] = await db('photos').whereNull('photos.external_missing_at').where({ event_id: eventId, external_source_id: row.id }).count('* as count');
       return { ...row, photo_count: Number(count) || 0 };
     }));
-    const [{ count: unlinkedCount }] = await db('photos').where({ event_id: eventId }).whereNotNull('external_relpath').whereNull('external_source_id').count('* as count');
+    const [{ count: unlinkedCount }] = await db('photos').whereNull('photos.external_missing_at').where({ event_id: eventId }).whereNotNull('external_relpath').whereNull('external_source_id').count('* as count');
     res.json({ sources: result, root_id: sources.DEFAULT_ROOT_ID, unlinked_photo_count: Number(unlinkedCount) || 0 });
   } catch (error) {
     logger.error('Could not list external media sources', { eventId, error: error.message });

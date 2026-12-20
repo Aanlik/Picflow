@@ -73,7 +73,7 @@ router.post('/:slug/photos/batch-feedback',
         }
       }
 
-      const photos = await db('photos').where({ event_id: event.id }).whereIn('id', photoIds);
+      const photos = await db('photos').whereNull('photos.external_missing_at').where({ event_id: event.id }).whereIn('id', photoIds);
       if (photos.length !== photoIds.length || photos.some(photo => isPhotoHiddenFromViewer(photo, req.accessLevel))) {
         return res.status(404).json({ error: 'Photo not found' });
       }
@@ -189,7 +189,7 @@ router.get('/:slug/photos/:photoId/feedback',
       }
 
       // Verify photo belongs to event
-      const photo = await db('photos')
+      const photo = await db('photos').whereNull('photos.external_missing_at')
         .where({ id: photoId, event_id: event.id })
         .first();
 
@@ -358,7 +358,7 @@ router.post('/:slug/photos/:photoId/feedback',
       }
 
       // Verify photo belongs to event
-      const photo = await db('photos')
+      const photo = await db('photos').whereNull('photos.external_missing_at')
         .where({ id: photoId, event_id: event.id })
         .first();
 

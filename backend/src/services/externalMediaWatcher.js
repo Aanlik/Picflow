@@ -145,7 +145,7 @@ async function startWatching(source) {
         .catch((err) => logger.warn(`[externalMediaWatcher] could not refresh cloud renditions for ${filePath}: ${err.message}`));
     })
     .on('unlink', (filePath) => {
-      if (isImage(filePath)) logger.debug(`[externalMediaWatcher] source ${source.id}: NAS file removed; imported photo retained`);
+      if (isImage(filePath)) scheduleImport(source.id);
     })
     .on('error', (err) => {
       logger.warn(`[externalMediaWatcher] source ${source.id}: watcher error: ${err.message}`);

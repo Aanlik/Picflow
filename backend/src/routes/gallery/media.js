@@ -56,7 +56,7 @@ router.get('/:slug/thumbnail-urls', verifyGalleryAccess, blockHiddenGallery, asy
     const tier = processor.normalizeTierWidth(req.query.w, processor.THUMBNAIL_WIDTHS);
     const settings = await processor.getThumbnailSettings();
     const width = tier || settings.width || processor.DEFAULT_THUMBNAIL_WIDTH;
-    const photos = await db('photos').where({ event_id: req.event.id }).whereIn('id', [...new Set(raw.map(Number))]);
+    const photos = await db('photos').whereNull('photos.external_missing_at').where({ event_id: req.event.id }).whereIn('id', [...new Set(raw.map(Number))]);
     const allowedPhotos = [];
     for (const photo of photos) {
       if (!await isPhotoOutsideGrant(req, photo)) allowedPhotos.push(photo);
@@ -85,7 +85,7 @@ router.get('/:slug/photo/:photoId',
     try {
       const { photoId } = req.params;
 
-      const photo = await db('photos')
+      const photo = await db('photos').whereNull('photos.external_missing_at')
         .where({ id: photoId, event_id: req.event.id })
         .first();
 
@@ -355,7 +355,7 @@ router.get('/:slug/thumbnail/:photoId',
     try {
       const { photoId } = req.params;
 
-      const photo = await db('photos')
+      const photo = await db('photos').whereNull('photos.external_missing_at')
         .where({ id: photoId, event_id: req.event.id })
         .first();
 
@@ -480,7 +480,7 @@ router.get('/:slug/hero/:photoId',
     try {
       const { photoId } = req.params;
 
-      const photo = await db('photos')
+      const photo = await db('photos').whereNull('photos.external_missing_at')
         .where({ id: photoId, event_id: req.event.id })
         .first();
 
@@ -626,7 +626,7 @@ router.get('/:slug/preview/:photoId',
     try {
       const { photoId } = req.params;
 
-      const photo = await db('photos')
+      const photo = await db('photos').whereNull('photos.external_missing_at')
         .where({ id: photoId, event_id: req.event.id })
         .first();
 

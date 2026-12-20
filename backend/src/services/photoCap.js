@@ -17,7 +17,7 @@ function photoCapOf(event) {
 }
 
 async function countEventPhotos(eventId, conn = db) {
-  const row = await conn('photos').where({ event_id: eventId }).count('id as count').first();
+  const row = await conn('photos').whereNull('external_missing_at').where({ event_id: eventId }).count('id as count').first();
   return parseInt(row && row.count, 10) || 0;
 }
 

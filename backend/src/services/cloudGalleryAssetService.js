@@ -84,6 +84,7 @@ async function resolveSource(event, photo) {
 }
 
 async function sourceVersion(event, photo, kind, width, config, anchor) {
+  if (photo.external_missing_at) return null;
   const source = await resolveSource(event, photo);
   if (!source) return null;
   const targetId = getObjectDelivery().getTargetId(config);
@@ -155,7 +156,7 @@ async function queueAsset(event, photo, kind, width, config, { strictSource = fa
     // A scan may have read this photo before regeneration committed. Lock the
     // row so that stale scan data cannot reinstate the superseded cloud copy.
     const currentPhoto = await trx('photos').where({ id: fresh.photo_id, event_id: fresh.event_id }).forUpdate().first();
-    if (!currentPhoto || regenerationRevision(currentPhoto, kind) !== regenerationRevision(photo, kind)) return;
+    if (!currentPhoto || currentPhoto.external_missing_at || regenerationRevision(currentPhoto, kind) !== regenerationRevision(photo, kind)) return;
     accepted = true;
     await trx('object_gallery_derivatives')
       .where({ event_id: fresh.event_id, photo_id: fresh.photo_id, asset_kind: kind, width })
@@ -230,7 +231,7 @@ async function queueRegeneratedAsset(eventId, photoId, kind) {
     db('events').where({ id: Number(eventId) }).first(),
     db('photos').where({ id: Number(photoId), event_id: Number(eventId) }).first(),
   ]);
-  if (!event || !photo || !enabledFor(event, kind)) return 0;
+  if (!event || !photo || photo.external_missing_at || !enabledFor(event, kind)) return 0;
   try {
     const config = await getObjectDelivery().getObjectStorageConfig();
     if (config.enabled && getObjectDelivery().isConfigured(config)) {
@@ -259,7 +260,7 @@ async function queueProjectAssets(eventId, kind) {
     .insert({ event_id: Number(eventId), asset_kind: kind, cursor_photo_id: null, state: 'queued', created_at: now, updated_at: now })
     .onConflict(['event_id', 'asset_kind'])
     .merge({ cursor_photo_id: null, state: 'queued', error_message: null, updated_at: now });
-  const count = await db('photos').where({ event_id: Number(eventId) }).count('id as count').first();
+  const count = await db('photos').whereNull('external_missing_at').where({ event_id: Number(eventId) }).count('id as count').first();
   return { queued: 0, photos: Number(count?.count) || 0, scanning: true, skipped: false };
 }
 
@@ -447,7 +448,7 @@ async function processJob(row) {
       db('photos').where({ id: row.photo_id, event_id: row.event_id }).first(),
       objectStorage.getObjectStorageConfig(),
     ]);
-    if (!event || !photo || !enabledFor(event, row.asset_kind) || !config.enabled || !objectStorage.isConfigured(config)) {
+    if (!event || !photo || photo.external_missing_at || !enabledFor(event, row.asset_kind) || !config.enabled || !objectStorage.isConfigured(config)) {
       await db('object_gallery_derivatives').where({ id: row.id, state: 'uploading' }).update({ state: 'paused', error_message: null, updated_at: new Date() });
       return true;
     }
@@ -478,7 +479,7 @@ async function processJob(row) {
       db('events').where({ id: row.event_id }).first(),
       db('photos').where({ id: row.photo_id, event_id: row.event_id }).first(),
     ]);
-    const latestSource = latestEvent && latestPhoto
+    const latestSource = latestEvent && latestPhoto && !latestPhoto.external_missing_at
       ? await sourceVersion(latestEvent, latestPhoto, row.asset_kind, row.width, config, latestEvent.hero_image_anchor)
       : null;
     if (!latest || latest.state !== 'uploading' || !latest.is_current || !enabledFor(latestEvent, row.asset_kind)
@@ -551,7 +552,7 @@ async function queueNextScanBatch(config) {
     await db('object_gallery_derivative_scans').where({ id: scan.id, state: 'queued' }).update({ state: 'paused', updated_at: new Date() });
     return true;
   }
-  let query = db('photos').where({ event_id: scan.event_id });
+  let query = db('photos').whereNull('external_missing_at').where({ event_id: scan.event_id });
   if (scan.cursor_photo_id !== null && scan.cursor_photo_id !== undefined) query = query.where('id', '<', Number(scan.cursor_photo_id));
   const photos = await query.orderBy('id', 'desc').limit(SCAN_BATCH_SIZE);
   if (!photos.length) {
@@ -638,19 +639,36 @@ async function deleteProjectAssets(eventId) {
   return rows.length;
 }
 
-async function deletePhotoAssets(eventId, photoId) {
-  const rows = await db('object_gallery_derivatives').where({ event_id: Number(eventId), photo_id: Number(photoId) }).select('id', 'object_key', 'target_id');
+async function deletePhotoAssets(eventId, photoId, { missingSourceId } = {}) {
+  const scope = { event_id: Number(eventId), photo_id: Number(photoId) };
+  const rows = await db.transaction(async trx => {
+    if (missingSourceId) {
+      const proof = await trx('photos').where({ id: scope.photo_id, event_id: scope.event_id,
+        external_source_id: missingSourceId, source_origin: 'external', download_source_kind: 'original' })
+        .whereNotNull('external_missing_at').forUpdate().first('id');
+      if (!proof) return [];
+    }
+    const assets = await trx('object_gallery_derivatives').where(scope).select('id', 'object_key', 'target_id');
+    if (missingSourceId && assets.length) {
+      // Stop queued uploads even when the destination is temporarily offline.
+      await trx('object_gallery_derivatives').where(scope)
+        .update({ is_current: false, state: 'paused', updated_at: new Date() });
+    }
+    return assets;
+  });
   if (!rows.length) return 0;
   const objectStorage = getObjectDelivery();
   const config = await objectStorage.getObjectStorageConfig();
   if (!objectStorage.isConfigured(config)) throw Object.assign(new Error('对象存储未配置，无法删除云端预览图'), { code: 'OBJECT_STORAGE_NOT_CONFIGURED' });
   const targetId = objectStorage.getTargetId(config);
   if (rows.some((row) => row.target_id !== targetId)) throw Object.assign(new Error('当前对象存储目标与云端预览图所在目标不一致，请先恢复原存储配置'), { code: 'OBJECT_STORAGE_TARGET_CHANGED' });
-  await db('object_gallery_derivatives').where({ event_id: Number(eventId), photo_id: Number(photoId) }).update({ is_current: false, state: 'paused', updated_at: new Date() });
+  if (!missingSourceId) await db('object_gallery_derivatives').where(scope).update({ is_current: false, state: 'paused', updated_at: new Date() });
   const adapter = objectStorage.buildAdapter(config);
   const result = await adapter.deleteMany(rows.map((row) => [config.prefix, row.object_key].filter(Boolean).join('/')));
   if (result.Errors?.length) throw Object.assign(new Error(`对象存储拒绝删除 ${result.Errors.length} 个预览文件`), { code: 'CLOUD_DELETE_PARTIAL' });
-  await db('object_gallery_derivatives').where({ event_id: Number(eventId), photo_id: Number(photoId) }).delete();
+  for (let i = 0; i < rows.length; i += 400) {
+    await db('object_gallery_derivatives').where(scope).whereIn('id', rows.slice(i, i + 400).map(row => row.id)).delete();
+  }
   return rows.length;
 }
 

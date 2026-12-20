@@ -277,7 +277,7 @@ module.exports = (router) => {
 
       // Get photo counts for each event
       const eventIds = events.map(e => e.id);
-      const photoCounts = await db('photos')
+      const photoCounts = await db('photos').whereNull('photos.external_missing_at')
         .whereIn('event_id', eventIds)
         .groupBy('event_id')
         .select('event_id')
@@ -332,17 +332,17 @@ module.exports = (router) => {
       }
 
       // Get photo count
-      const [{ count: photoCount }] = await db('photos')
+      const [{ count: photoCount }] = await db('photos').whereNull('photos.external_missing_at')
         .where('event_id', id)
         .count('* as count');
 
       // Get total size
-      const [{ totalSize }] = await db('photos')
+      const [{ totalSize }] = await db('photos').whereNull('photos.external_missing_at')
         .where('event_id', id)
         .sum('size_bytes as totalSize');
 
       // Get recent photos
-      const recentPhotos = await db('photos')
+      const recentPhotos = await db('photos').whereNull('photos.external_missing_at')
         .where('event_id', id)
         .orderBy('uploaded_at', 'desc')
         .limit(10)
