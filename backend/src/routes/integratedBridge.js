@@ -71,9 +71,13 @@ router.get('/events/:id/photos', integratedBridgeAuth, requirePermission('photos
     if (!event) return res.status(404).json({ error: '项目不存在' });
     const page = Math.max(1, Number.parseInt(req.query.page, 10) || 1);
     const limit = Math.min(100, Math.max(1, Number.parseInt(req.query.limit, 10) || 50));
-    const [rows, totalRow] = await Promise.all([
-      db('photos').where({ event_id: eventId }).select('id').orderBy('filename', 'asc').limit(limit).offset((page - 1) * limit),
-      db('photos').where({ event_id: eventId }).count('id as count').first(),
+    const projectPhotos = db('photos').where({ event_id: eventId });
+    const active = projectPhotos.clone().whereNull('external_missing_at');
+    const [rows, totalRow, missingIds] = await Promise.all([
+      active.clone().select('id').orderBy('filename', 'asc').orderBy('id').limit(limit).offset((page - 1) * limit),
+      active.clone().count('id as count').first(),
+      // Distinguish confirmed NAS removals from unexpected gaps in a Bridge snapshot.
+      page === 1 ? projectPhotos.whereNotNull('external_missing_at').pluck('id') : undefined,
     ]);
     const ids = rows.map((row) => row.id);
     const photos = ids.length ? await photoExportService.getPhotosWithFeedback(eventId, ids, req.admin.id) : [];
@@ -85,6 +89,7 @@ router.get('/events/:id/photos', integratedBridgeAuth, requirePermission('photos
     try { localStorage = getStorage().kind() === 'local'; } catch { /* Storage may be remote or unavailable. */ }
     const total = Number.parseInt(totalRow?.count, 10) || 0;
     return res.json({
+      external_missing_ids: missingIds,
       photos: photos.map((photo) => {
         const clientMarks = mergeMarks(photo, 'client');
         const ext = path.extname(photo.source_filename || photo.original_filename || photo.filename || '').toLowerCase();
@@ -140,7 +145,7 @@ router.post('/events/:id/photos', integratedBridgeAuth, requirePermission('photo
     const event = await db('events').where({ id: eventId }).first();
     if (!event) return res.status(404).json({ error: '项目不存在' });
     if (event.is_archived || event.is_archiving) return res.status(409).json({ error: '已归档项目不能同步成片' });
-    const target = await db('photos').where({ id: photoId, event_id: eventId }).first();
+    const target = await db('photos').whereNull('external_missing_at').where({ id: photoId, event_id: eventId }).first();
     if (!target) return res.status(404).json({ error: '项目中不存在要替换的照片' });
     const result = await replacePhoto(target, tempPath, {
       originalFilename: req.file.originalname,

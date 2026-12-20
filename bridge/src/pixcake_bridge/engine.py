@@ -563,6 +563,7 @@ class Engine:
                                 photo = Photo(project_id=project.id, photo_id=item["id"], source_filename=item.get("source_filename") or "")
                                 s.add(photo)
                                 s.flush()
+                            photo.external_missing = False
                             photo.remote_present = True
                             try:
                                 pending = s.scalar(select(Withdrawal).where(Withdrawal.photo_pk == photo.id, Withdrawal.state != "SUCCESS"))
@@ -616,11 +617,16 @@ class Engine:
                                 photo.error = str(exc)
                                 self.record_error(s, project, f"照片 {photo.photo_id}: {exc}")
                             s.commit()
-                        # Missing remote photos are preserved for human review.
+                        # Retain local work and history. Only explicit NAS tombstones
+                        # are inactive; unexpected disappearances still need review.
+                        missing_ids = getattr(remote, "external_missing_ids", ())
                         ids = {p["id"] for p in remote}
                         for photo in s.scalars(select(Photo).where(Photo.project_id == project.id)):
                             if photo.photo_id not in ids:
                                 photo.remote_present = False
+                                photo.external_missing = photo.photo_id in missing_ids
+                                if photo.external_missing:
+                                    continue
                                 photo.error = "Picflow 中照片缺失，已保留待精修 RAW"
                                 failed = True
                                 self.record_error(s, project, f"照片 {photo.photo_id}: {photo.error}")

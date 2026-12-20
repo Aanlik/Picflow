@@ -217,10 +217,10 @@ def create_app(config=None, client=None, start_workers=True):
             projects = []
             configured = {c.event_id for c in engine.config.projects}
             for p in s.scalars(select(Project).where(Project.event_id.in_(configured))):
-                photos = list(s.scalars(select(Photo).where(Photo.project_id == p.id).order_by(Photo.photo_id)))
-                deliveries = list(s.scalars(select(Delivery).join(Photo).where(Photo.project_id == p.id)))
+                photos = list(s.scalars(select(Photo).where(Photo.project_id == p.id, Photo.external_missing.is_(False)).order_by(Photo.photo_id)))
+                deliveries = list(s.scalars(select(Delivery).join(Photo).where(Photo.project_id == p.id, Photo.external_missing.is_(False))))
                 runs = list(s.scalars(select(SyncRun).where(SyncRun.project_id == p.id).order_by(SyncRun.id.desc()).limit(5)))
-                withdrawals = list(s.scalars(select(Withdrawal).join(Photo).where(Photo.project_id == p.id, Withdrawal.state != "SUCCESS")))
+                withdrawals = list(s.scalars(select(Withdrawal).join(Photo).where(Photo.project_id == p.id, Photo.external_missing.is_(False), Withdrawal.state != "SUCCESS")))
                 pending_withdrawal_ids = {item.photo_pk for item in withdrawals}
                 present_photo_ids = {photo.id for photo in photos if getattr(photo, "remote_present", True)}
                 active_selections = [

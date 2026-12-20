@@ -150,8 +150,10 @@ router.get('/:eventId', (req, res, next) => parseId(req.params.eventId) ? next()
   // Keep withdrawn deliveries in the cancellation bucket so the photographer
   // does not see a photo in both "delivered" and "cancelled". When the guest
   // keeps the retouched file it remains on NAS, but is back in the proof queue.
+  // A scan can finish before Bridge's next polling cycle.
+  const missing = new Set(await db('photos').where({ event_id: event.id }).whereNotNull('external_missing_at').pluck('id'));
   const photos = Array.isArray(result.data?.photos)
-    ? result.data.photos.map((photo) => ({
+    ? result.data.photos.filter(photo => !missing.has(Number(photo.photo_id))).map((photo) => ({
       ...photo,
       cancelled: Boolean(photo.cancelled || photo.selection_cancelled || photo.withdraw_pending),
     }))

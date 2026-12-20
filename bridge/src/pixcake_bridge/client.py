@@ -17,6 +17,14 @@ class ApiError(Exception):
         super().__init__(f"Picflow HTTP {status}" if status else "Picflow 网络中断")
 
 
+class PhotoSnapshot(list):
+    """Active photos plus confirmed source removals, scoped to this one fetch."""
+
+    def __init__(self):
+        super().__init__()
+        self.external_missing_ids = set()
+
+
 class Picflow:
     def __init__(self, url: str, transport=None, cookies=None):
         secret = os.environ.get("PICPEAK_BRIDGE_SECRET")
@@ -44,7 +52,7 @@ class Picflow:
         return {"event_id": int(payload.get("event_id") or event_id), "event_name": name.strip()}
 
     async def photos(self, event_id: int):
-        photos, page, pages, expected = [], 1, 1, None
+        photos, page, pages, expected = PhotoSnapshot(), 1, 1, None
         while page <= pages:
             response = None
             for attempt in range(3):
@@ -71,12 +79,15 @@ class Picflow:
                 if expected is not None and total != expected:
                     raise ValueError("Picflow 分页期间照片数量变化，稍后重试")
                 expected = total
+            if page == 1:
+                photos.external_missing_ids.update(payload.get("external_missing_ids", []))
             photos.extend(payload["photos"])
             pages = int(payload["pagination"]["pages"])
             if pages > 10000:
                 raise ValueError("Picflow 分页异常")
             page += 1
-        if len({p["id"] for p in photos}) != len(photos):
+        ids = {p["id"] for p in photos}
+        if ids & photos.external_missing_ids or len(ids) != len(photos):
             raise ValueError("Picflow 分页期间列表变化，拒绝使用不完整选片快照")
         if expected is not None and len(photos) != expected:
             raise ValueError("Picflow 分页不完整，拒绝修改选片文件")

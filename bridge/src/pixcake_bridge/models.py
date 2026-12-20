@@ -37,6 +37,7 @@ class Photo(Base):
     raw_override: Mapped[str | None] = mapped_column(Text)
     mapped_source: Mapped[str | None] = mapped_column(String(512))
     final_overrides: Mapped[str | None] = mapped_column(Text)
+    external_missing: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     remote_present: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     upload_source_key: Mapped[str | None] = mapped_column(Text)
     upload_snapshot_path: Mapped[str | None] = mapped_column(Text)
@@ -159,6 +160,7 @@ def database(url):
             conn.execute(text("ALTER TABLE photos ADD COLUMN remote_present BOOLEAN NOT NULL DEFAULT TRUE"))
         photo_columns.add("remote_present")
     for name, declaration in (
+        ("external_missing", "BOOLEAN NOT NULL DEFAULT FALSE"),
         ("upload_source_key", "TEXT"),
         ("upload_snapshot_path", "TEXT"),
         ("upload_snapshot_hash", "VARCHAR(64)"),
