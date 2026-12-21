@@ -4079,6 +4079,17 @@
     "retainedDeliveredVersion": "精修成片 V{{version}} 已保留",
     "cancelledSelectionNote": "已撤回精修选择；已交付成片仍保留在相册中。",
     "cancelledSelectionReturnedNote": "精修选择已撤回，这张照片已退回待选片。",
+    "sync": {
+      "title": "成片同步",
+      "detected": "检测到修改",
+      "replacing": "正在替换",
+      "syncing": "云端同步中",
+      "complete": "同步完成",
+      "paused": "同步已暂停",
+      "failed": "同步失败",
+      "unknown": "待核实",
+      "local": "本地已更新"
+    },
     "quickFilterTitle": "按精修进度筛选照片",
     "quickFilter": {
       "all": "全部",

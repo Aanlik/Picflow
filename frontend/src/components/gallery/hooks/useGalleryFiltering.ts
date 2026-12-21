@@ -1,3 +1,4 @@
+import { versionedRetouchUrl } from '../../../utils/versionedRetouchUrl';
 import { useMemo } from 'react';
 import type { Photo, PhotoCategory } from '../../../types';
 import type { ColorLabel } from '../../../services/feedback.service';
@@ -112,7 +113,7 @@ export function useGalleryFiltering({ sourcePhotos, categories, folderId, select
     if (watermarkEnabled) {
       photos = photos.map(photo => ({
         ...photo,
-        url: `/api/gallery/${slug}/photo/${photo.id}`
+        url: versionedRetouchUrl(`/api/gallery/${slug}/photo/${photo.id}`, photo.retouch_version || 0, photo.retouch_revision) || `/api/gallery/${slug}/photo/${photo.id}`
       }));
     }
     

@@ -1,4 +1,5 @@
 import asyncio
+import secrets
 import time
 import uuid
 import json
@@ -104,6 +105,7 @@ class Engine:
         self.maintenance_reason = None
         self.checkpoint_info = None
         self.stability = Stability(config.stable_seconds)
+        self.changed_finals = set()
         self.wake = asyncio.Event()
         self.next_snapshot_sweep = {}
         self.rebase_layout_paths()
@@ -955,6 +957,11 @@ class Engine:
 
     async def finals(self, s, cfg, project, counts, remote_ids):
         failed = False
+        # Only the settling window is transient. Once staged, Delivery
+        # supplies the durable pending/uploading/failed status.
+        changes = getattr(self, "changed_finals", set())
+        previous_changes = {key for key in changes if key[0] == cfg.event_id}
+        changes.difference_update(previous_changes)
         version_indexes = {}
         legacy_index = None
         for photo in s.scalars(select(Photo).where(Photo.project_id == project.id)):
@@ -1012,16 +1019,17 @@ class Engine:
                             raise ValueError("FINAL 或 Proof 同 stem 冲突")
                         current_source = current_candidates[0]
                         safe_file(current_source, cfg.final)
+                        identity = (cfg.event_id, photo.photo_id)
+                        seen = getattr(self.stability, "seen", {})
+                        before = seen.get(str(current_source))
                         if not self.stability.ready(current_source):
+                            if before and (identity in previous_changes or before != seen.get(str(current_source))):
+                                changes.add(identity)
                             continue
                         current_digest = await asyncio.to_thread(sha256, current_source)
                         if current_digest != photo.delivery_hash:
-                            historical = s.scalar(select(Delivery.id).where(
-                                Delivery.photo_pk == photo.id, Delivery.sha256 == current_digest,
-                                Delivery.state == "SUCCESS",
-                            ))
-                            if historical is None:
-                                version, candidates = current_version, current_candidates
+                            changes.add(identity)
+                            version, candidates = current_version, current_candidates
 
                 if not candidates:
                     version = current_version + 1
@@ -1059,20 +1067,25 @@ class Engine:
                 directory.mkdir(parents=True, exist_ok=True)
                 staged = directory / ("pending-" + uuid.uuid4().hex + source.suffix.lower())
                 digest = await asyncio.to_thread(snapshot, source, staged, self.config.max_bytes)
-                delivery = s.scalar(select(Delivery).where(Delivery.photo_pk == photo.id, Delivery.sha256 == digest))
-                if delivery is None:
-                    # Marker is recoverable via the constrained internal
-                    # integration route, so a response lost after commit can
-                    # be reconciled on restart.
-                    marker = delivery_marker(photo.work_filename or photo.source_filename, digest, source.suffix.lower())
-                    delivery = Delivery(photo_pk=photo.id, sha256=digest, version=version, marker=marker, snapshot=str(staged))
-                    s.add(delivery)
-                elif delivery.state == "SUCCESS":
-                    # The same bytes were already delivered for this photo.
-                    # Preserve hash-based idempotency instead of uploading a
-                    # historical render again from a later V folder.
+                changes.discard((cfg.event_id, photo.photo_id))
+                if digest == photo.delivery_hash:
                     staged.unlink()
                     continue
+                delivery = s.scalar(select(Delivery).where(
+                    Delivery.photo_pk == photo.id,
+                    (Delivery.sha256 == digest) | (Delivery.replay_digest == digest),
+                ).order_by(Delivery.id.desc()))
+                replay = delivery is not None and delivery.state == "SUCCESS"
+                if replay and version != current_version:
+                    # A stale export in a later folder must not undo a correction.
+                    staged.unlink()
+                    continue
+                if delivery is None or replay:
+                    operation = secrets.token_hex(32) if replay else digest
+                    marker = delivery_marker(photo.work_filename or photo.source_filename, operation, source.suffix.lower())
+                    delivery = Delivery(photo_pk=photo.id, sha256=operation, replay_digest=digest if replay else None,
+                                        version=version, marker=marker, snapshot=str(staged))
+                    s.add(delivery)
                 else:
                     if Path(delivery.snapshot).is_file():
                         staged.unlink()
@@ -1156,7 +1169,7 @@ class Engine:
                                cfg.event_id, photo.photo_id, snapshot_path, exc)
 
     def success(self, s, cfg, photo, delivery, complete_task=False):
-        photo.delivery_hash, photo.remote_filename = delivery.sha256, delivery.marker
+        photo.delivery_hash, photo.remote_filename = (delivery.replay_digest or delivery.sha256), delivery.marker
         if complete_task:
             photo.added_during_editing = False
         delivery.state, delivery.error, delivery.updated = "SUCCESS", None, now()

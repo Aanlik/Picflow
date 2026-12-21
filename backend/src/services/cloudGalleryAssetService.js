@@ -156,7 +156,7 @@ async function queueAsset(event, photo, kind, width, config, { strictSource = fa
     // A scan may have read this photo before regeneration committed. Lock the
     // row so that stale scan data cannot reinstate the superseded cloud copy.
     const currentPhoto = await trx('photos').where({ id: fresh.photo_id, event_id: fresh.event_id }).forUpdate().first();
-    if (!currentPhoto || currentPhoto.external_missing_at || regenerationRevision(currentPhoto, kind) !== regenerationRevision(photo, kind)) return;
+    if (!currentPhoto || currentPhoto.external_missing_at || currentPhoto.path !== photo.path || currentPhoto.source_origin !== photo.source_origin || regenerationRevision(currentPhoto, kind) !== regenerationRevision(photo, kind)) return;
     accepted = true;
     await trx('object_gallery_derivatives')
       .where({ event_id: fresh.event_id, photo_id: fresh.photo_id, asset_kind: kind, width })
@@ -492,7 +492,7 @@ async function processJob(row) {
       await db('object_gallery_derivatives').where({ id: row.id, state: 'uploading' }).update({ state: 'paused', error_message: null, updated_at: new Date() });
       return true;
     }
-    await db('object_gallery_derivatives').where({ id: row.id, state: 'uploading', is_current: true }).update({
+    const published = await db('object_gallery_derivatives').where({ id: row.id, state: 'uploading', is_current: true }).update({
       state: 'ready',
       size_bytes: stat.size,
       content_type: contentType,
@@ -501,6 +501,10 @@ async function processJob(row) {
       next_attempt_at: null,
       updated_at: new Date(),
     });
+    if (!published) {
+      await adapter.delete(remoteKey);
+      await db('object_gallery_derivatives').where({ id: row.id, state: 'uploading' }).update({ state: 'stale', updated_at: new Date() });
+    }
   } catch (error) {
     logger.warn('Cloud gallery derivative sync failed', { eventId: row.event_id, photoId: row.photo_id, kind: row.asset_kind, width: row.width, error: error.message });
     await markFailed(row, error).catch((dbError) => logger.error('Could not persist gallery derivative failure', { error: dbError.message }));

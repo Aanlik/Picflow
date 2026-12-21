@@ -158,6 +158,7 @@ router.get('/:eventId', (req, res, next) => parseId(req.params.eventId) ? next()
       cancelled: Boolean(photo.cancelled || photo.selection_cancelled || photo.withdraw_pending),
     }))
     : result.data?.photos;
+  await require('../services/deliveryRevisionSync').annotate(event, photos);
   res.json({ ...result.data, photos, configured: true, project_archived: projectArchived });
 }));
 

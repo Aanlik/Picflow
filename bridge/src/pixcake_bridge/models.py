@@ -62,6 +62,9 @@ class Delivery(Base):
     id: Mapped[int] = mapped_column(primary_key=True)
     photo_pk: Mapped[int] = mapped_column(ForeignKey("photos.id"))
     sha256: Mapped[str] = mapped_column(String(64))
+    # Legacy unique key is the content hash on first delivery and a fresh
+    # operation ID on replay. Keep the real hash for snapshot verification.
+    replay_digest: Mapped[str | None] = mapped_column(String(64))
     # A photo may be re-exported in place (for example, a corrected V1).
     # Keep that replacement in the same version slot while retaining its
     # separate delivery record and immutable snapshot.
@@ -125,6 +128,9 @@ def database(url):
         with engine.begin() as conn:
             conn.execute(text("ALTER TABLE projects ADD COLUMN previous_stage VARCHAR(16)"))
     delivery_columns = {c["name"] for c in inspect(engine).get_columns("deliveries")}
+    if "replay_digest" not in delivery_columns:
+        with engine.begin() as conn:
+            conn.execute(text("ALTER TABLE deliveries ADD COLUMN replay_digest VARCHAR(64)"))
     if "version" not in delivery_columns:
         with engine.begin() as conn:
             conn.execute(text("ALTER TABLE deliveries ADD COLUMN version INTEGER NOT NULL DEFAULT 0"))

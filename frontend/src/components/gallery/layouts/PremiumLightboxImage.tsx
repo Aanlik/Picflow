@@ -19,7 +19,7 @@ export function renderPremiumLightboxImage({
     return undefined;
   }
 
-  return <PremiumLightboxImage key={slide.src} slide={slide} slug={slug} onImageLoad={onImageLoad} />;
+  return <PremiumLightboxImage key={('photoId' in slide && typeof slide.photoId === 'number') ? slide.photoId : slide.src} slide={slide} slug={slug} onImageLoad={onImageLoad} />;
 }
 
 function PremiumLightboxImage({ slide, slug, onImageLoad }: {
@@ -35,6 +35,7 @@ function PremiumLightboxImage({ slide, slug, onImageLoad }: {
 
   return (
     <AuthenticatedImage
+      livePhotoId={'photoId' in slide && typeof slide.photoId === 'number' ? slide.photoId : undefined}
       src={slide.src}
       fallbackSrc={slide.thumbnail}
       alt={slide.alt || ''}

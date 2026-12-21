@@ -252,12 +252,24 @@ async function replacePhoto(existingPhoto, newFileTempPath, { originalFilename, 
       download_source_kind: downloadSourceKind || null,
     };
 
-    const changed = await db('photos').where({ id: existingPhoto.id, filename: existingPhoto.filename }).update(updates);
+    const oldOriginalKey = resolvePhotoStorageKey(event, existingPhoto);
+    const changed = await db.transaction(async trx => {
+      const count = await trx('photos').where({ id: existingPhoto.id, filename: existingPhoto.filename }).update(updates);
+      if (count && oldOriginalKey && oldOriginalKey !== finalKey &&
+          existingPhoto.download_source_kind === 'delivery' && downloadSourceKind === 'delivery') {
+        const scope = { event_id: event.id, photo_id: existingPhoto.id, source_key: oldOriginalKey };
+        let obsolete = 0;
+        for (const table of ['object_delivery_files', 'object_gallery_derivatives']) {
+          obsolete += await trx(table).where(scope).update({ is_current: false });
+        }
+        if (obsolete) await trx('delivery_revision_cleanup').insert({ ...scope, next_check: new Date() });
+      }
+      return count;
+    });
     if (changed !== 1) throw new Error('照片已被其他操作更新，请刷新后重试');
     committed = true;
 
     // The row now points to verified new bytes. Old assets can be reclaimed.
-    const oldOriginalKey = resolvePhotoStorageKey(event, existingPhoto);
     if (oldOriginalKey && oldOriginalKey !== finalKey) {
       await storage.delete(oldOriginalKey).catch(() => {});
     }

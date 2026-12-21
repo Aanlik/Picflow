@@ -73,6 +73,7 @@ export function DeliveryPortalPage() {
       const revision = deliveredState?.current_revision || 0;
       return {
         ...photo,
+        url: versionedRetouchUrl(photo.url, version, revision) || photo.url,
         thumbnail_url: versionedRetouchUrl(photo.thumbnail_url, version, revision),
         preview_url: versionedRetouchUrl(photo.preview_url, version, revision),
         slideshow_url: versionedRetouchUrl(photo.slideshow_url, version, revision),

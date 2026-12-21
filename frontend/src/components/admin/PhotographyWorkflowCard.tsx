@@ -20,6 +20,8 @@ type PhotoState = {
   source_referenced?: boolean;
   ready_for_editing: boolean;
   current_version: number;
+  current_revision?: number;
+  sync_state?: 'detected' | 'replacing' | 'syncing' | 'complete' | 'paused' | 'failed' | 'unknown' | 'local' | null;
   next_version_folder?: string;
   delivered: boolean;
   error: boolean;
@@ -131,9 +133,14 @@ export function PhotographyWorkflowCard({ eventId, isArchived = false }: { event
 
   useEffect(() => {
     void refresh();
-    const timer = setInterval(() => void refresh(), 30000);
+    let busy = false;
+    const timer = setInterval(async () => {
+      if (busy || document.hidden) return;
+      busy = true;
+      try { await refresh(); } finally { busy = false; }
+    }, photoListOpen ? 5000 : 30000);
     return () => clearInterval(timer);
-  }, [refresh]);
+  }, [refresh, photoListOpen]);
 
   const saveReply = async (id: number, status: string) => {
     const submitted = replyDrafts.current[id] ?? replies[id] ?? '';
@@ -315,15 +322,18 @@ export function PhotographyWorkflowCard({ eventId, isArchived = false }: { event
           >{t(`photographyWorkflow.quickFilter.${filter}`)} ({photoFilterCounts[filter]})</button>)}
         </div>
         <div className="max-h-64 overflow-auto rounded-lg border border-neutral-200 dark:border-neutral-700">
-          <table className="w-full min-w-[900px] table-fixed text-left text-sm">
-            <thead className="sticky top-0 bg-neutral-50 dark:bg-neutral-900"><tr><th className="p-2">{t('photographyWorkflow.filename')}</th><th className="p-2">{t('photographyWorkflow.photoStatus')}</th><th className="p-2">{t('photographyWorkflow.version')}</th><th className="p-2">{t('photographyWorkflow.nextExportFolder')}</th></tr></thead>
+          <table className="w-full min-w-[960px] table-fixed text-left text-sm">
+            <thead className="sticky top-0 bg-neutral-50 dark:bg-neutral-900"><tr><th className="p-2">{t('photographyWorkflow.filename')}</th><th className="p-2">{t('photographyWorkflow.photoStatus')}</th><th className="p-2">{t('photographyWorkflow.version')}</th><th className="p-2">{t('photographyWorkflow.sync.title')}</th><th className="p-2">{t('photographyWorkflow.nextExportFolder')}</th></tr></thead>
             <tbody>{filteredPhotos.map((photo) => <tr key={photo.photo_id} className="border-t border-neutral-200 dark:border-neutral-700">
               <td className="w-[28%] truncate p-2" title={photo.error_message || photo.source_filename}>{photo.source_filename}{photo.source_kind === 'UPLOAD' && photo.source_referenced && <span className="ml-2 inline-block rounded bg-indigo-100 px-1.5 py-0.5 text-xs text-indigo-800 dark:bg-indigo-900/40 dark:text-indigo-200">{t('photographyWorkflow.uploadedSource')}</span>}{photo.error && !syncBlocked && <PermissionGate permission="events.edit"><button type="button" onClick={() => setRepairPhoto(photo.photo_id)} className="ml-2 text-blue-600 underline">{t('photographyWorkflow.recovery.title')}</button></PermissionGate>}{photo.error_message && <span className="block truncate text-xs text-red-600" title={photo.error_message}>{photo.error_message}</span>}</td>
               <td className="p-2"><span>{photo.error ? t('photographyWorkflow.status.error') : photo.withdraw_pending ? t('photographyWorkflow.withdrawProcessing') : photo.cancelled ? t('photographyWorkflow.status.cancelled') : photo.delivered ? t('photographyWorkflow.status.delivered') : photo.ready_for_editing && ['EDITING', 'DELIVERED'].includes(workflow?.stage || '') ? t('photographyWorkflow.status.editing') : photo.selected ? t('photographyWorkflow.status.selected') : t('photographyWorkflow.status.proof')}</span>{photo.added_during_editing && <span className="ml-2 inline-block rounded bg-sky-100 px-1.5 py-0.5 text-xs text-sky-800 dark:bg-sky-900/40 dark:text-sky-200">{t('photographyWorkflow.status.additionalSelection')}</span>}</td>
               <td className="p-2">{photo.current_version ? `V${photo.current_version}` : '—'}</td>
+              <td className="p-2 text-xs">{photo.sync_state && !photo.cancelled
+                ? <span className={photo.sync_state === 'complete' ? 'text-emerald-600 dark:text-emerald-400' : ['failed', 'unknown'].includes(photo.sync_state) ? 'text-red-600 dark:text-red-400' : ''}>{t(`photographyWorkflow.sync.${photo.sync_state}`)}</span>
+                : '—'}</td>
               <td className="w-[34%] truncate p-2 text-xs text-neutral-500" title={photo.next_version_folder}>{photo.next_version_folder || '—'}</td>
             </tr>)}
-              {!filteredPhotos.length && <tr><td colSpan={4} className="p-4 text-center text-neutral-500">{photos.length ? t('photographyWorkflow.noPhotosForFilter') : t('photographyWorkflow.noPhotos')}</td></tr>}
+              {!filteredPhotos.length && <tr><td colSpan={5} className="p-4 text-center text-neutral-500">{photos.length ? t('photographyWorkflow.noPhotosForFilter') : t('photographyWorkflow.noPhotos')}</td></tr>}
             </tbody>
           </table>
         </div>
@@ -334,7 +344,7 @@ export function PhotographyWorkflowCard({ eventId, isArchived = false }: { event
         {requests.map((request) => {
           const currentPhoto = photos.find((photo) => photo.photo_id === request.photo_id);
           const photoName = request.source_filename || request.original_filename || request.filename;
-          const thumbnail = `/api/admin/photos/${eventId}/thumbnail/${request.photo_id}?retouch_v=${currentPhoto?.current_version || 0}`;
+          const thumbnail = `/api/admin/photos/${eventId}/thumbnail/${request.photo_id}?retouch_v=${currentPhoto?.current_version || 0}&retouch_r=${currentPhoto?.current_revision || 0}`;
           return <div key={request.id} className="space-y-2 rounded-lg border border-neutral-200 p-3 dark:border-neutral-700">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex min-w-0 items-center gap-3">

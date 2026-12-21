@@ -428,6 +428,7 @@ def create_app(config=None, client=None, start_workers=True):
                 "error": bool(photo.error or pending_withdrawals.get(photo.id) or not getattr(photo, "remote_present", True) or (latest_delivery and latest_delivery.state in {"FAILED", "UNKNOWN"})),
                 "error_message": photo.error or pending_withdrawals.get(photo.id) or ("Picflow 中的照片已不存在" if not getattr(photo, "remote_present", True) else None) or (latest_delivery.error if latest_delivery else None),
                 "delivery_state": latest_delivery.state if latest_delivery else None,
+                "change_detected": (event_id, photo.photo_id) in engine.changed_finals,
             })
         project = entry["project"]
         project_root = next((cfg.selected.parent for cfg in engine.config.projects if cfg.event_id == event_id), None)

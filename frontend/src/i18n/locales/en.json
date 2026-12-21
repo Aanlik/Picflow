@@ -4077,6 +4077,17 @@
       "cancelled": "Retouch selection withdrawn"
     },
     "retainedDeliveredVersion": "Retouched V{{version}} kept",
+    "sync": {
+      "title": "Delivery sync",
+      "detected": "Change detected",
+      "replacing": "Replacing",
+      "syncing": "Syncing to cloud",
+      "complete": "Sync complete",
+      "paused": "Sync paused",
+      "failed": "Sync failed",
+      "unknown": "Needs verification",
+      "local": "Updated locally"
+    },
     "quickFilterTitle": "Filter photos by retouching stage",
     "quickFilter": {
       "all": "All",

@@ -12,6 +12,7 @@ import { acquireImageBlob, cacheImageBlob, type ImageBlobLease } from '../../uti
 
 interface AuthenticatedImageProps extends Omit<React.ImgHTMLAttributes<HTMLImageElement>, 'onLoad'> {
   src: string;
+  livePhotoId?: number;
   fallbackSrc?: string;
   isGallery?: boolean;
   slug?: string;
@@ -96,6 +97,8 @@ const isFinalStatus = (status: number) =>
  */
 export const AuthenticatedImage: React.FC<AuthenticatedImageProps> = ({
   src,
+  livePhotoId,
+  isGallery: _isGallery,
   fallbackSrc,
   alt,
   slug,
@@ -106,6 +109,7 @@ export const AuthenticatedImage: React.FC<AuthenticatedImageProps> = ({
   ...props
 }) => {
 
+  const displayedPhoto = useRef<string>();
   const [imageSrc, setImageSrc] = useState<string>('');
   const [error, setError] = useState(false);
   const [isLoading, setIsLoading] = useState(true);
@@ -186,10 +190,14 @@ export const AuthenticatedImage: React.FC<AuthenticatedImageProps> = ({
       return;
     }
 
-    setIsLoading(true);
+    // Keep the last painted frame during a same-photo refresh only.
+    const identity = livePhotoId == null ? undefined : JSON.stringify([slug, livePhotoId]);
+    if (!identity || displayedPhoto.current !== identity) {
+      setIsLoading(true);
+      setCanvasReady(false);
+    }
     setError(false);
     setCanvasFailed(false);
-    setCanvasReady(false);
 
     const resolveSlug = (candidateSrc?: string): string | null => {
       if (slug) {
@@ -299,6 +307,7 @@ export const AuthenticatedImage: React.FC<AuthenticatedImageProps> = ({
       try {
         const primaryUrl = await fetchWithAuth(src);
         if (!aborted) {
+          displayedPhoto.current = identity;
           setImageSrc(primaryUrl);
           setError(false);
         }
@@ -319,6 +328,7 @@ export const AuthenticatedImage: React.FC<AuthenticatedImageProps> = ({
           try {
             const fallbackUrl = await fetchWithAuth(fallbackSrc);
             if (!aborted) {
+              displayedPhoto.current = identity;
               setImageSrc(fallbackUrl);
               setError(false);
             }
@@ -348,7 +358,7 @@ export const AuthenticatedImage: React.FC<AuthenticatedImageProps> = ({
       controller.abort();
       imageLeases.forEach((imageLease) => imageLease.release());
     };
-  }, [src, fallbackSrc, slug, retryNonce]);
+  }, [src, fallbackSrc, slug, retryNonce, livePhotoId]);
 
   // Retry a failed fetch once the tile is back on screen (#1287).
   //
@@ -464,6 +474,8 @@ export const AuthenticatedImage: React.FC<AuthenticatedImageProps> = ({
       // behind it — stayed pinned by a live JS reference. A decoded <img> in
       // the document is evictable under memory pressure; one held by a ref
       // is not.
+      img.onload = null;
+      img.onerror = null;
       if (imageRef.current === img) {
         imageRef.current = null;
       }

@@ -256,11 +256,11 @@ export const GalleryPremiumLayout: React.FC<GalleryPremiumLayoutProps> = ({
   void _onOpenPhotoWithFeedback;
   const { t } = useTranslation();
   const downloadPhotoMutation = useDownloadPhoto();
-  const [lightboxIndex, setLightboxIndex] = useState(-1);
+  const [openPhotoId, setOpenPhotoId] = useState<number | null>(null);
   // Dismiss the lightbox before the download dialog takes over. YARL otherwise
   // makes the app root inert and traps keyboard focus behind that dialog.
   useEffect(() => customerDownloads.subscribe(() => {
-    if (customerDownloads.snapshot().open) setLightboxIndex(-1);
+    if (customerDownloads.snapshot().open) setOpenPhotoId(null);
   }), []);
 
   // The delivered preview can be smaller than the original. Keep Zoom's
@@ -338,6 +338,7 @@ export const GalleryPremiumLayout: React.FC<GalleryPremiumLayoutProps> = ({
     [filteredPhotos, selectedPhotos],
   );
 
+  const lightboxIndex = openPhotoId === null ? -1 : filteredPhotos.findIndex(p => p.id === openPhotoId);
   const currentLightboxPhoto = lightboxIndex >= 0 ? filteredPhotos[lightboxIndex] : null;
   const currentLightboxPhotoId = currentLightboxPhoto?.id;
   const hasFeedbackControls = feedbackEnabled && Boolean(
@@ -611,7 +612,7 @@ export const GalleryPremiumLayout: React.FC<GalleryPremiumLayoutProps> = ({
                   photo={originalPhoto}
                   width={width}
                   height={height}
-                  onClick={() => isSelectionMode ? onPhotoSelect?.(originalPhoto.id) : setLightboxIndex(photoIndex)}
+                  onClick={() => isSelectionMode ? onPhotoSelect?.(originalPhoto.id) : setOpenPhotoId(originalPhoto.id)}
                   onLike={(e) => handleLike(originalPhoto, e)}
                   onDownload={(e) => onDownload(originalPhoto, e)}
                   onSelect={(e) => {
@@ -664,14 +665,14 @@ export const GalleryPremiumLayout: React.FC<GalleryPremiumLayoutProps> = ({
           'Photo gallery': t('ui.viewFullSize'),
         }}
         open={lightboxIndex >= 0}
-        close={() => setLightboxIndex(-1)}
+        close={() => setOpenPhotoId(null)}
         index={lightboxIndex}
         slides={slides}
         on={{
           view: ({ index }) => {
             // Keep the controlled index in sync when loaded dimensions update
             // the slides array; otherwise YARL jumps back to the opening photo.
-            setLightboxIndex(index);
+            setOpenPhotoId(filteredPhotos[index]?.id ?? null);
           },
         }}
         plugins={[

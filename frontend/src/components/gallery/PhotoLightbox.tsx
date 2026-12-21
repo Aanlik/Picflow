@@ -67,7 +67,11 @@ export const PhotoLightbox: React.FC<PhotoLightboxProps> = ({
 }) => {
   const { t: tAudit } = useTranslation();
   const queryClient = useQueryClient();
-  const [currentIndex, setCurrentIndex] = useState(initialIndex);
+  // A replacement can reorder the gallery. Follow the open photo by ID
+  // without resetting the zoom, swipe track, or feedback panel.
+  const [position, setPosition] = useState(() => ({ index: initialIndex, id: photos[initialIndex]?.id }));
+  const match = photos[position.index]?.id === position.id ? position.index : photos.findIndex(p => p.id === position.id);
+  const currentIndex = match >= 0 ? match : Math.min(position.index, photos.length - 1);
   const [zoom, setZoom] = useState(1);
   const [isDragging, setIsDragging] = useState(false);
   const [dragStart, setDragStart] = useState({ x: 0, y: 0 });
@@ -146,16 +150,19 @@ export const PhotoLightbox: React.FC<PhotoLightboxProps> = ({
     return () => observer.disconnect();
   }, []);
 
-  // Keep the index valid when the photo list shrinks while open (see
-  // currentPhoto fallback below).
+  const visibleId = photos[currentIndex]?.id;
   useEffect(() => {
-    if (photos.length === 0) {
-      onClose();
-    } else if (currentIndex > photos.length - 1) {
-      setCurrentIndex(photos.length - 1);
+    if (!photos.length) onClose();
+    else if (position.id !== visibleId || position.index !== currentIndex) {
+      setPosition({ id: visibleId, index: currentIndex });
     }
-  }, [photos.length, currentIndex, onClose]);
+  }, [photos.length, currentIndex, visibleId, position, onClose]);
 
+  const move = (direction: number) => {
+    if (!photos.length) return;
+    const index = (currentIndex + direction + photos.length) % photos.length;
+    setPosition({ index, id: photos[index].id });
+  };
 
   // Save-aware download. On mobile (where Web Share + files is supported)
   // this opens the OS share sheet so "Save to Photos" actually lands in
@@ -518,12 +525,12 @@ export const PhotoLightbox: React.FC<PhotoLightboxProps> = ({
   };
 
   const goToPrevious = () => {
-    setCurrentIndex((prev) => (prev > 0 ? prev - 1 : photos.length - 1));
+    move(-1);
     resetZoom();
   };
 
   const goToNext = () => {
-    setCurrentIndex((prev) => (prev < photos.length - 1 ? prev + 1 : 0));
+    move(1);
     resetZoom();
   };
 
@@ -813,9 +820,9 @@ export const PhotoLightbox: React.FC<PhotoLightboxProps> = ({
     if (e.propertyName !== 'transform') return;
     if (phase === 'committing') {
       if (commitDirection === 1) {
-        setCurrentIndex((prev) => (prev < photos.length - 1 ? prev + 1 : 0));
+        move(1);
       } else {
-        setCurrentIndex((prev) => (prev > 0 ? prev - 1 : photos.length - 1));
+        move(-1);
       }
       setDragX(0);
       setPhase('idle');
@@ -1156,6 +1163,7 @@ export const PhotoLightbox: React.FC<PhotoLightboxProps> = ({
                 // The user is looking at this one right now: top tier, ahead of
                 // both the grid backlog and the neighbour prefetches enqueued
                 // around it (#1287).
+                livePhotoId={photo.id}
                 queuePriority="high"
                 // Same preview-prefer-with-fallback logic as the
                 // off-screen tile above (#492).

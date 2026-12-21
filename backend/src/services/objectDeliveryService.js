@@ -127,6 +127,8 @@ async function queuePhoto(event, photo) {
   };
 
   await db.transaction(async (trx) => {
+    const current = await trx('photos').where({ id: fresh.photo_id, event_id: fresh.event_id }).forUpdate().first();
+    if (!current || current.external_missing_at || resolvePhotoStorageKey(event, current) !== sourceKey) return;
     const existing = await trx('object_delivery_files')
       .where({ event_id: fresh.event_id, photo_id: fresh.photo_id, source_key: sourceKey })
       .first();
@@ -434,7 +436,7 @@ async function processJob(row) {
       return true;
     }
     const stat = await fs.promises.stat(tempPath);
-    const becameReady = await db('object_delivery_files').where({ id: row.id, state: 'uploading', source_key: row.source_key })
+    const becameReady = await db('object_delivery_files').where({ id: row.id, state: 'uploading', source_key: row.source_key, is_current: true })
       .whereExists(db('photos').select(db.raw('1')).where({ id: row.photo_id, event_id: row.event_id })
         .where(function () { this.whereNull('download_source_kind').orWhereNot('download_source_kind', 'original'); }))
       .update({
@@ -445,8 +447,7 @@ async function processJob(row) {
         next_attempt_at: null,
         updated_at: new Date(),
       });
-    if (becameReady) await deleteSupersededCopies(row.event_id, row.photo_id, row.id, config, adapter);
-    else {
+    if (!becameReady) {
       await adapter.delete(key);
       await db('object_delivery_files').where({ id: row.id, state: 'uploading' }).update({ state: 'stale', is_current: false, updated_at: new Date() });
     }
@@ -488,6 +489,10 @@ async function runQueueOnce() {
   const results = await Promise.allSettled(rows.map(processJob));
   for (const result of results) if (result.status === 'rejected') logger.warn('Delivery queue job failed before processing', { error: result.reason?.message });
   const galleryWorked = await galleryWork;
+  if (galleryEnabled) {
+    await require('./deliveryRevisionSync').cleanupDue(config).catch(error =>
+      logger.warn('Delivery revision cleanup deferred', { error: error.message }));
+  }
   if (Date.now() - lastCustomerDownloadCleanupAt >= 60_000) {
     lastCustomerDownloadCleanupAt = Date.now();
     await cleanupExpiredCustomerDownloadObjects();
@@ -600,6 +605,7 @@ async function forgetProjectCopies(eventId, executor = db) {
     'object_delivery_download_renditions',
     'object_gallery_derivatives',
     'object_gallery_derivative_scans',
+    'delivery_revision_cleanup',
   ];
   for (const table of tables) {
     // In SQLite/NAS deployments, Knex's pool has a single connection. During
@@ -664,28 +670,10 @@ async function deletePhotoCopies(eventId, photoId) {
   if (result.Errors?.length) {
     throw Object.assign(new Error(`对象存储拒绝删除 ${result.Errors.length} 个文件；云端记录已保留，请检查密钥权限后重试`), { code: 'CLOUD_DELETE_PARTIAL', status: 502 });
   }
-  for (const table of ['object_delivery_files', 'object_delivery_download_renditions', 'object_gallery_derivatives']) {
+  for (const table of ['object_delivery_files', 'object_delivery_download_renditions', 'object_gallery_derivatives', 'delivery_revision_cleanup']) {
     if (await db.schema.hasTable(table)) await db(table).where(filter).delete();
   }
   return allRows.length;
-}
-
-async function deleteSupersededCopies(eventId, photoId, currentId, config, adapter) {
-  const rows = await db('object_delivery_files')
-    .where({ event_id: Number(eventId), photo_id: Number(photoId) })
-    .whereNot({ id: currentId })
-    .select('id', 'object_key', 'target_id');
-  const obsolete = rows.filter((row) => row.target_id === getTargetId(config));
-  if (!obsolete.length) return;
-  for (const row of obsolete) {
-    const key = [config.prefix, row.object_key].filter(Boolean).join('/');
-    try {
-      await adapter.delete(key);
-      await db('object_delivery_files').where({ id: row.id }).delete();
-    } catch (error) {
-      logger.warn('Could not remove superseded cloud photo copy', { eventId, photoId, error: error.message });
-    }
-  }
 }
 
 module.exports = {
@@ -711,7 +699,6 @@ module.exports = {
   retryFailed,
   deleteProjectCopies,
   deletePhotoCopies,
-  deleteSupersededCopies,
   startWorker,
   stopWorker,
 };
