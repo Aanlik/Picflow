@@ -1,7 +1,7 @@
 name: picflow
 services:
   picflow:
-    image: picflow:1.8.6
+    image: picflow:1.8.7
     build:
       context: .
       dockerfile: Dockerfile
